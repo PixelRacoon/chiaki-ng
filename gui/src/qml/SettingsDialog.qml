@@ -2557,6 +2557,13 @@ DialogView {
                         }
                         C.Button {
                             Layout.alignment: Qt.AlignHCenter
+                            visible: Qt.platform.os === "windows"
+                            enabled: !Chiaki.session
+                            text: "Rig Edition - Wheel and Pedals"
+                            onClicked: Chiaki.openRigSettings()
+                        }
+                        C.Button {
+                            Layout.alignment: Qt.AlignHCenter
                             id: controllerMappingReset
                             text: "Reset Controller Mapping"
                             onClicked: controllerMappingDialog.show({

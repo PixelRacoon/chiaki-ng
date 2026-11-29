@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
 
 #include <controllermanager.h>
+#include "riginput.h"
 
 #include <QCoreApplication>
 #include <QByteArray>
@@ -206,6 +207,9 @@ void ControllerManager::UpdateAvailableControllers()
 	{
 		if(!SDL_IsGameController(i))
 			continue;
+#if defined(Q_OS_WIN)
+		if(RigInput::IsReservedDevice(i)) continue;
+#endif
 
 		// We'll try to identify pads with Motion Control
 		SDL_JoystickGUID guid = SDL_JoystickGetGUID(SDL_JoystickOpen(i));

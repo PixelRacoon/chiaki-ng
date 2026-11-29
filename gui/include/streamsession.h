@@ -31,6 +31,8 @@
 #include "sessionlog.h"
 #include "controllermanager.h"
 #include "settings.h"
+#include "riginput.h"
+#include <memory>
 
 #include <QObject>
 #include <QImage>
@@ -193,6 +195,10 @@ class StreamSession : public QObject
 		uint8_t led_color[3];
 		uint8_t player_index;
 		QHash<int, Controller *> controllers;
+#if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
+		std::unique_ptr<RigInput> rig_input;
+		QTimer *rig_timer = nullptr;
+#endif
 #if CHIAKI_GUI_ENABLE_SETSU
 		Setsu *setsu;
 		QMap<QPair<QString, SetsuTrackingId>, uint8_t> setsu_ids;

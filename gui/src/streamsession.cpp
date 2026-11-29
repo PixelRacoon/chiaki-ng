@@ -12,6 +12,7 @@
 #include "../../lib/src/utils.h"
 
 #include <QKeyEvent>
+#include <QGuiApplication>
 #include <QMutexLocker>
 #include <QtMath>
 #include <atomic>
@@ -681,6 +682,18 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 		ConnectRumbleHaptics();
 	}
 	UpdateGamepads();
+#if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
+	if(RigInput::Enabled()) {
+		rig_input = std::make_unique<RigInput>();
+		rig_timer = new QTimer(this);
+		rig_timer->setTimerType(Qt::PreciseTimer);
+		connect(rig_timer, &QTimer::timeout, this, [this] {
+			if(rig_input->Poll(!input_block && QGuiApplication::applicationState() == Qt::ApplicationActive))
+				SendFeedbackState();
+		});
+		rig_timer->start(8);
+	}
+#endif
 	QTimer *packet_loss_timer = new QTimer(this);
 	packet_loss_timer->setInterval(200);
 	packet_loss_timer->start();
@@ -713,6 +726,10 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 
 StreamSession::~StreamSession()
 {
+#if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
+	if(rig_timer) rig_timer->stop();
+	rig_input.reset();
+#endif
 	mic_active.storeRelaxed(false);
 	StopAudioOutDrainThread();
 	if(audio_out)
@@ -1285,6 +1302,9 @@ void StreamSession::DpadSendFeedbackState()
 #endif
 	chiaki_controller_state_or(&state, &state, &keyboard_state);
 	chiaki_controller_state_or(&state, &state, &touch_state);
+#if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
+	if(rig_input && !input_block && QGuiApplication::applicationState() == Qt::ApplicationActive) rig_input->Merge(state);
+#endif
 
 	if(input_block)
 	{
@@ -1341,6 +1361,9 @@ void StreamSession::SendFeedbackState()
 #endif
 	chiaki_controller_state_or(&state, &state, &keyboard_state);
 	chiaki_controller_state_or(&state, &state, &touch_state);
+#if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
+	if(rig_input && !input_block && QGuiApplication::applicationState() == Qt::ApplicationActive) rig_input->Merge(state);
+#endif
 
 	if(input_block)
 	{
