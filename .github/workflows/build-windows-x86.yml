@@ -116,13 +116,57 @@ jobs:
           cmake --install build
 
       - name: Setup shaderc
+        shell: pwsh
         run: |
-          $ProgressPreference = 'SilentlyContinue'
-          $url = ((Invoke-WebRequest -UseBasicParsing -Uri "https://storage.googleapis.com/shaderc/badges/build_link_windows_vs2019_release.html").Content | Select-String -Pattern 'url=(.*)"').Matches.Groups[1].Value
-          Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile .\shaderc.zip
-          Expand-Archive -LiteralPath "shaderc.zip" -DestinationPath "."
-          cp "./install/*" "./${{ env.dep_folder }}" -Force -Recurse
-          rm "./install" -r -force
+          $ErrorActionPreference = 'Stop'
+          $sdk = $env:VULKAN_SDK
+          $dest = Join-Path $env:GITHUB_WORKSPACE $env:dep_folder
+          $header = Join-Path $sdk 'Include\shaderc\shaderc.h'
+          $import = Join-Path $sdk 'Lib\shaderc_shared.lib'
+          $dll = Join-Path $sdk 'Bin\shaderc_shared.dll'
+          if ((Test-Path $header) -and (Test-Path $import) -and (Test-Path $dll)) {
+            Write-Host "Using shaderc from the installed Vulkan SDK"
+            New-Item -ItemType Directory -Force "$dest\include","$dest\lib","$dest\bin" | Out-Null
+            Copy-Item (Join-Path $sdk 'Include\shaderc') "$dest\include" -Recurse -Force
+            Copy-Item $import "$dest\lib\shaderc_shared.lib" -Force
+            Copy-Item $dll "$dest\bin\shaderc_shared.dll" -Force
+          } else {
+            Write-Host "SDK shared shaderc unavailable; building the official SDK shaderc revision"
+            git clone https://github.com/google/shaderc.git shaderc-src
+            if ($LASTEXITCODE) { throw 'shaderc clone failed' }
+            git -C shaderc-src checkout 75137cca3b41a59b8b3e5c42177da8a9490c042f
+            if ($LASTEXITCODE) { throw 'shaderc checkout failed' }
+            Push-Location shaderc-src
+            try {
+              python utils/git-sync-deps
+              if ($LASTEXITCODE) { throw 'shaderc dependency sync failed' }
+              cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$dest" -DSHADERC_SKIP_TESTS=ON -DSHADERC_SKIP_EXAMPLES=ON -DSHADERC_SKIP_COPYRIGHT_CHECK=ON
+              if ($LASTEXITCODE) { throw 'shaderc configure failed' }
+              cmake --build build --config Release
+              if ($LASTEXITCODE) { throw 'shaderc build failed' }
+              cmake --install build --config Release
+              if ($LASTEXITCODE) { throw 'shaderc install failed' }
+            } finally { Pop-Location }
+          }
+          foreach ($file in @('include\shaderc\shaderc.h','lib\shaderc_shared.lib','bin\shaderc_shared.dll')) {
+            if (!(Test-Path (Join-Path $dest $file))) { throw "Missing shaderc build output: $file" }
+          }
+          $pcdir = Join-Path $dest 'lib\pkgconfig'
+          New-Item -ItemType Directory -Force $pcdir | Out-Null
+          $dollar = [char]36
+          $pc = @(
+            ('prefix=' + $dollar + '{pcfiledir}/../..')
+            ('exec_prefix=' + $dollar + '{prefix}')
+            ('libdir=' + $dollar + '{prefix}/lib')
+            ('includedir=' + $dollar + '{prefix}/include')
+            ''
+            'Name: shaderc'
+            'Description: Shaderc shared library'
+            'Version: 2026.1'
+            ('Libs: -L' + $dollar + '{libdir} -lshaderc_shared')
+            ('Cflags: -I' + $dollar + '{includedir}')
+          )
+          $pc | Set-Content -Encoding ascii (Join-Path $pcdir 'shaderc.pc')
 
       - name: Make build directory
         run: |
