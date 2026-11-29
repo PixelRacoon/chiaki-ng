@@ -34,13 +34,18 @@ jobs:
           echo "VCPKG_INSTALLED_DIR=${{ github.workspace }}\build\vcpkg_installed" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Setup Vulkan
+        shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $ProgressPreference = 'SilentlyContinue'
-          $ver = (Invoke-WebRequest -Uri "https://vulkan.lunarg.com/sdk/latest.json" | ConvertFrom-Json).windows
-          echo Version $ver
-          Invoke-WebRequest -Uri "https://sdk.lunarg.com/sdk/download/$ver/windows/vulkansdk-windows-X64-$ver.exe" -OutFile VulkanSDK.exe
-          echo Downloaded
-          .\VulkanSDK.exe --root ${{ env.VULKAN_SDK }}  --accept-licenses --default-answer --confirm-command install
+          $ver = (Invoke-RestMethod -Uri "https://vulkan.lunarg.com/sdk/latest.json" -MaximumRetryCount 3).windows
+          if ($ver -notmatch '^\d+\.\d+\.\d+\.\d+$') { throw "Unexpected Vulkan SDK version: $ver" }
+          $url = "https://sdk.lunarg.com/sdk/download/$ver/windows/vulkansdk-windows-X64-$ver.exe"
+          Write-Host "Vulkan SDK $ver : $url"
+          Invoke-WebRequest -Uri $url -OutFile VulkanSDK.exe -MaximumRetryCount 3
+          $installer = Start-Process -FilePath (Resolve-Path .\VulkanSDK.exe).Path -ArgumentList @('--root','C:\VulkanSDK','--accept-licenses','--default-answer','--confirm-command','install') -Wait -PassThru
+          if ($installer.ExitCode -ne 0) { throw "Vulkan SDK installer exit code: $($installer.ExitCode)" }
+          if (!(Test-Path 'C:\VulkanSDK\Include\vulkan\vulkan.h')) { throw "Vulkan SDK headers not installed in C:\VulkanSDK" }
 
       - name: Set up Ninja
         run: choco install ninja
