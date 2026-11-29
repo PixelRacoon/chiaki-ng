@@ -87,6 +87,39 @@ jobs:
           ${{ env.pythonLocation }}\python.exe -m pip install --user --upgrade meson
           ${{ env.pythonLocation }}\python.exe -c 'import google.protobuf; print(google.protobuf.__file__)'
 
+      - name: Pin compatible CMake
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m pip install cmake==3.31.6
+          if ($LASTEXITCODE) { throw 'CMake installation failed' }
+          $scripts = python -c "import sysconfig; print(sysconfig.get_path('scripts'))"
+          $cmake = Join-Path $scripts 'cmake.exe'
+          if (!(Test-Path $cmake)) { throw "Missing CMake: $cmake" }
+          & $cmake --version
+          if ($LASTEXITCODE) { throw 'CMake version check failed' }
+          $scripts | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Setup host pkgconf
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git clone --depth 1 --branch pkgconf-2.1.0 https://github.com/pkgconf/pkgconf.git host-pkgconf
+          if ($LASTEXITCODE) { throw 'pkgconf clone failed' }
+          $prefix = Join-Path $env:RUNNER_TEMP 'chiaki-pkgconf'
+          meson setup host-pkgconf/build host-pkgconf --prefix $prefix --buildtype release --default-library static -Dtests=disabled
+          if ($LASTEXITCODE) { throw 'pkgconf configure failed' }
+          meson compile -C host-pkgconf/build
+          if ($LASTEXITCODE) { throw 'pkgconf build failed' }
+          meson install -C host-pkgconf/build
+          if ($LASTEXITCODE) { throw 'pkgconf install failed' }
+          $pkgconf = Join-Path $prefix 'bin\pkgconf.exe'
+          if (!(Test-Path $pkgconf)) { throw "Missing pkgconf: $pkgconf" }
+          & $pkgconf --version
+          if ($LASTEXITCODE) { throw 'pkgconf version check failed' }
+          "PKG_CONFIG=$pkgconf" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "VCPKG_KEEP_ENV_VARS=PKG_CONFIG" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
       - name: Setup ffmpeg
         run: |
           $ProgressPreference = 'SilentlyContinue'
