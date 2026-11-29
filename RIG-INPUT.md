@@ -7,3 +7,6 @@ DirectInput and SDL are offered as separate device sources. Select DirectInput i
 
 ## 1.2 classic SDL2
 VisionMotion v1.32 uses pygame / native SDL2, event pumping and a timed axis sweep. Native SDL2 is shipped under SDL2-rig.dll separately from the SDL2-compat used for Chiaki audio and DualSense. Select Classic SDL2 and Learn once per axis; sweep left and right or press each pedal during the timed window. No manual center/end buttons. The supplied VisionMotion sensor_bindings.json is empty, so actual physical axis assignments cannot be imported. A packaged virtual joystick test checks the independent SDL2 DLL and normalization; physical RS50 still requires hardware testing.
+
+## 1.2.1
+Driver range assignment bypasses timed movement learning for a known axis. Steering uses the normalized signed SDL range; pedal driver range requires the released reading to be near an endpoint. Learning only requires movement in one direction, reports actual raw variation, and does not use a short sweep as full travel. Displayed raw minima/maxima distinguish missing input from an overly restrictive binding rule. Partial input setups can be tested without completing every axis. No physical hardware verification yet.

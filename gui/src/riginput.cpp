@@ -6,6 +6,8 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QMessageBox>
+#include <QHash>
+#include <QPair>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
@@ -357,7 +359,7 @@ void RigInput::Configure()
     auto *enabled=new QCheckBox("Enable wheel and pedal input");
     enabled->setChecked(Enabled());
     outer->addWidget(enabled);
-    auto *instructions=new QLabel("Select Classic SDL2 (the VisionMotion input backend). Click Learn once: start centered/released, sweep steering left and right within 5 seconds, or press the pedal fully within 4 seconds. Buttons learn on press. No separate calibration clicks. Configure before streaming.");
+    auto *instructions=new QLabel("Choose the device and axis, then use Driver range for steering (centered) or a released pedal. Alternatively click Learn and move the control once in either direction. Live raw values and observed min/max below distinguish a frozen input from a rejected assignment. Invert reverses steering. Configure before streaming.");
     instructions->setWordWrap(true);
     outer->addWidget(instructions);
     auto *refresh=new QPushButton("Refresh USB devices");
@@ -373,6 +375,10 @@ void RigInput::Configure()
     scroll->setWidget(content);
     outer->addWidget(scroll,1);
     struct Row { QComboBox *device; QSpinBox *channel; QLabel *live; QPushButton *learn; };
+    QHash<QString,QPair<int,int>> observed;
+    auto *result=new QLabel;
+    result->setWordWrap(true);
+    outer->insertWidget(3,result);
     std::array<Row,BindingCount> rows{};
     int learning=-1;
     std::array<int,128> baseline{}, lows{}, highs{};
@@ -413,6 +419,33 @@ void RigInput::Configure()
         grid->addWidget(r.channel,i,2);
         grid->addWidget(r.learn,i,3);
         grid->addWidget(r.live,i,4);
+        if(i<AxisCount) {
+            auto *driver=new QPushButton("Driver range");
+            grid->addWidget(driver,i,5);
+            QObject::connect(driver,&QPushButton::clicked,&dlg,[&,i]{
+                stopLearning();
+                reader.Sample();
+                auto &b=values[i];
+                auto *joy=reader.Find(b.device);
+                if(!joy || b.channel>=joy->Axes()) {result->setText("No valid device/axis selected");return;}
+                const int raw=joy->Axis(b.channel);
+                if(i==0) {
+                    if(std::abs(raw)>4096) {result->setText("Center the wheel before using its driver range.");return;}
+                    b.rest=0; b.negative=-32768; b.positive=32767; b.captures=7;
+                } else {
+                    if(std::abs(raw)<24576) {result->setText("Released pedal is not near an axis endpoint. Use Learn instead.");return;}
+                    b.rest=raw; b.positive=raw>0?-32768:32767; b.captures=5;
+                }
+                result->setText(QString("%1: driver range assigned; confirm the live output moves correctly.").arg(QString::fromLatin1(names[i])));
+            });
+            if(i==0) {
+                auto *invert=new QPushButton("Invert");
+                grid->addWidget(invert,i,6);
+                QObject::connect(invert,&QPushButton::clicked,&dlg,[&]{
+                    if(AxisValid(values[0],0)) {std::swap(values[0].negative,values[0].positive); result->setText("Steering direction reversed");}
+                });
+            }
+        }
         QObject::connect(r.device,&QComboBox::currentIndexChanged,&dlg,[&,i](int){
             stopLearning();
             values[i].device=rows[i].device->currentData().toString();
@@ -434,6 +467,7 @@ void RigInput::Configure()
                 baseline[n]=i<AxisCount?joy->Axis(n):joy->Button(n);
             lows=baseline; highs=baseline;
             learning=i; learnTime.restart(); rows[i].learn->setText("Move / press...");
+            result->setText("Learning: move the desired control only.");
         });
 
     }
@@ -449,7 +483,7 @@ void RigInput::Configure()
             else {
                 const int count=std::min(128,learning<AxisCount?joy->Axes():joy->Buttons());
                 if(learning<AxisCount) {
-                    const int duration=learning==0?5000:4000;
+                    const int duration=8000;
                     for(int n=0;n<count;++n) {
                         const int raw=joy->Axis(n);
                         lows[n]=std::min(lows[n],raw); highs[n]=std::max(highs[n],raw);
@@ -459,23 +493,32 @@ void RigInput::Configure()
                         int best=-1, score=0;
                         for(int n=0;n<count;++n) {
                             const int left=baseline[n]-lows[n],right=highs[n]-baseline[n];
-                            const int range=learning==0?left+right:std::max(left,right);
-                            if(learning==0 && (std::min(left,right)<6553 || range<22937))continue;
-                            if(learning!=0 && range<9175)continue;
+                            const int range=std::max(left,right);
+                            if(range<1024)continue;
+                            if(learning==0 && std::abs(baseline[n])>4096)continue;
                             if(range>score){score=range;best=n;}
                         }
                         if(best>=0) {
                             auto &b=values[learning];
                             rows[learning].channel->setValue(best);
                             b.channel=best;b.rest=baseline[best];
-                            b.negative=lows[best];
-                            b.positive=learning==0?highs[best]:
-                                (highs[best]-b.rest>=b.rest-lows[best]?highs[best]:lows[best]);
-                            b.captures=learning==0?7:5;
+                            if(learning==0) {
+                                b.rest=0; b.negative=-32768; b.positive=32767; b.captures=7;
+                            } else {
+                                const int direction=(highs[best]-b.rest>=b.rest-lows[best])?1:-1;
+                                b.positive=direction>0?32767:-32768;
+                                b.captures=5;
+                            }
+                            result->setText(QString("Assigned %1, axis %2; observed %3 to %4").arg(QString::fromLatin1(names[learning])).arg(best).arg(lows[best]).arg(highs[best]));
                         }
                         const int row=learning;
                         stopLearning();
-                        if(best<0) rows[row].learn->setText("No movement - retry");
+                        if(best<0) {
+                            int largest=0;
+                            for(int n=0;n<count;++n) largest=std::max(largest,highs[n]-lows[n]);
+                            rows[row].learn->setText("Learn again");
+                            result->setText(largest==0?"No raw axis changes received from the selected device. This is a device-read problem, not calibration.":QString("Raw axes changed (largest span %1), but no eligible axis was found. Select the moving axis directly and use Driver range.").arg(largest));
+                        }
                     }
                 } else {
                     int best=-1;
@@ -492,8 +535,14 @@ void RigInput::Configure()
                 continue;
             }
             QStringList axes, held;
-            for(int a=0;a<std::min(16,d.Axes());++a)
-                axes<<QString("%1:%2").arg(a).arg(d.Axis(a));
+            for(int a=0;a<std::min(16,d.Axes());++a) {
+                const int raw=d.Axis(a);
+                const QString key=d.key+"#"+QString::number(a);
+                auto range=observed.value(key,qMakePair(raw,raw));
+                range.first=std::min(range.first,raw);range.second=std::max(range.second,raw);
+                observed.insert(key,range);
+                axes<<QString("%1:%2 [%3..%4]").arg(a).arg(raw).arg(range.first).arg(range.second);
+            }
             for(int b=0;b<std::min(128,d.Buttons());++b)
                 if(d.Button(b)) held<<QString::number(b);
             summary<<d.name+" | axes "+axes.join(" ")+" | pressed "+held.join(",");
@@ -517,22 +566,20 @@ void RigInput::Configure()
             rows[i].live->setText(msg);
         }
     });
-    timer.start(50);
+    timer.start(20);
     auto *buttons=new QDialogButtonBox(QDialogButtonBox::Save|QDialogButtonBox::Cancel);
     outer->addWidget(buttons);
     QObject::connect(buttons,&QDialogButtonBox::accepted,&dlg,[&]{
         if(enabled->isChecked()) {
             QStringList invalid;
+            int valid=0;
             for(int i=0;i<AxisCount;++i) {
-                if(i==3 && values[i].device.isEmpty()) continue;
                 auto *joy=reader.Find(values[i].device);
-                if(!joy || values[i].channel>=joy->Axes() || !AxisValid(values[i],i))
-                    invalid<<QString::fromLatin1(names[i]);
+                if(joy && values[i].channel<joy->Axes() && AxisValid(values[i],i)) ++valid;
+                else if(!values[i].device.isEmpty()) invalid<<QString::fromLatin1(names[i]);
             }
-            if(!invalid.isEmpty()) {
-                QMessageBox::warning(&dlg,"Calibration required","These inputs need a successful Learn operation before enabling the rig:\n"+invalid.join("\n"));
-                return;
-            }
+            if(!valid) {QMessageBox::warning(&dlg,"No usable axes","Assign at least one usable axis first.");return;}
+            if(!invalid.isEmpty() && QMessageBox::question(&dlg,"Incomplete assignments","These axes will stay neutral until assigned correctly:\n"+invalid.join("\n")+"\nSave the working axes anyway?")!=QMessageBox::Yes)return;
         }
         dlg.accept();
     });
