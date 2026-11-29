@@ -23,6 +23,7 @@ public:
     static bool Enabled();
     static bool IsReservedDevice(int index);
     static void Configure();
+    static bool SelfTest();
     bool Poll(bool active);
     void Merge(ChiakiControllerState &state) const;
 private:

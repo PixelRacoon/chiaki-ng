@@ -1,3 +1,4 @@
+#include "riginput.h"
 
 // Use the native entry point instead of SDL's WinMain wrapper.
 #ifdef CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER
@@ -152,6 +153,10 @@ int real_main(int argc, char *argv[])
 	QCommandLineParser parser;
 	parser.setOptionsAfterPositionalArgumentsMode(QCommandLineParser::ParseAsPositionalArguments);
 	parser.addHelpOption();
+#if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
+	QCommandLineOption rig_check("rig-input-check", "Test packaged classic SDL2 input backend.");
+	parser.addOption(rig_check);
+#endif
 	
 	QStringList cmds;
 	cmds.append("stream");
@@ -196,6 +201,9 @@ int real_main(int argc, char *argv[])
 	parser.addOption(opengl_option);
 
 	parser.process(app);
+#if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
+	if(parser.isSet(rig_check)) return RigInput::SelfTest() ? 0 : 1;
+#endif
 	QStringList args = parser.positionalArguments();
 
 	Settings settings(parser.isSet(profile_option) ? parser.value(profile_option) : QString());

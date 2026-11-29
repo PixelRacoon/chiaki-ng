@@ -307,13 +307,14 @@ jobs:
               Copy-Item -LiteralPath $dll.FullName -Destination $dest -Force
             }
           }
+          Copy-Item -LiteralPath (Join-Path $vcpkgBin 'SDL2.dll') -Destination (Join-Path $dest 'SDL2-rig.dll') -Force
           $vulkanLoader = Join-Path $env:VULKAN_SDK 'Bin\vulkan-1.dll'
           if (!(Test-Path (Join-Path $dest 'vulkan-1.dll')) -and (Test-Path $vulkanLoader)) {
             Copy-Item -LiteralPath $vulkanLoader -Destination $dest
           }
           & windeployqt.exe --no-translations --qmldir=gui\src\qml --release (Join-Path $dest 'chiaki.exe')
           if ($LASTEXITCODE -ne 0) { throw "windeployqt failed: $LASTEXITCODE" }
-          foreach ($file in @('chiaki.exe','cpp-steam-tools.dll','SDL2.dll','SDL3.dll','Qt6Core.dll','platforms\qwindows.dll')) {
+          foreach ($file in @('chiaki.exe','cpp-steam-tools.dll','SDL2.dll','SDL3.dll','SDL2-rig.dll','Qt6Core.dll','platforms\qwindows.dll')) {
             if (!(Test-Path -LiteralPath (Join-Path $dest $file))) { throw "Missing runtime file: $file" }
           }
           & dumpbin.exe /DEPENDENTS (Join-Path $dest 'chiaki.exe')
@@ -342,6 +343,10 @@ jobs:
           Get-Content $stdout,$stderr -ErrorAction SilentlyContinue
           if ($p.ExitCode -ne 0) { throw "Packaged chiaki.exe exited with code $($p.ExitCode)" }
           Write-Host 'Packaged Chiaki initialization and list command succeeded'
+          $rig = Start-Process -FilePath (Join-Path $dest 'chiaki.exe') -ArgumentList '--rig-input-check' -WorkingDirectory $dest -PassThru
+          if (!$rig.WaitForExit(60000)) { Stop-Process -Id $rig.Id -Force; throw 'Rig SDL2 test timeout' }
+          if ($rig.ExitCode -ne 0) { throw "Rig SDL2 virtual wheel test failed: $($rig.ExitCode)" }
+          Write-Host 'Classic SDL2 virtual steering axis and normalization test passed'
 
       - name: Package chiaki-ng
         run: |

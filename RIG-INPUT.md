@@ -4,3 +4,6 @@ Windows: Settings > Controllers > Rig Edition - Wheel and Pedals. Select separat
 
 ## 1.1.1 input diagnosis
 DirectInput and SDL are offered as separate device sources. Select DirectInput if SDL reports frozen axes; recalibrate each assigned axis after switching. Save refuses to enable an uncalibrated required axis. The raw input monitor reports DirectInput read errors. DualSense stays on the existing SDL path. The native backend is non-exclusive and does not generate FFB.
+
+## 1.2 classic SDL2
+VisionMotion v1.32 uses pygame / native SDL2, event pumping and a timed axis sweep. Native SDL2 is shipped under SDL2-rig.dll separately from the SDL2-compat used for Chiaki audio and DualSense. Select Classic SDL2 and Learn once per axis; sweep left and right or press each pedal during the timed window. No manual center/end buttons. The supplied VisionMotion sensor_bindings.json is empty, so actual physical axis assignments cannot be imported. A packaged virtual joystick test checks the independent SDL2 DLL and normalization; physical RS50 still requires hardware testing.
