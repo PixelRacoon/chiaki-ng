@@ -8,6 +8,10 @@
 #include <QMap>
 #include <QString>
 #include <array>
+#include <memory>
+
+struct NativeRigDevice;
+struct NativeRigContext;
 
 class RigInput
 {
@@ -31,6 +35,12 @@ private:
     struct Device {
         QString key, name;
         SDL_Joystick *handle = nullptr;
+        std::shared_ptr<NativeRigDevice> native;
+        bool Attached() const;
+        int Axes() const;
+        int Buttons() const;
+        int Axis(int index) const;
+        bool Button(int index) const;
     };
     using Bindings = std::array<Binding, BindingCount>;
     static Bindings Load();
@@ -38,12 +48,14 @@ private:
     static bool Candidate(int index);
     static QString DeviceKey(int index);
     void Refresh(bool force = false);
-    SDL_Joystick *Find(const QString &key) const;
+    Device *Find(const QString &key);
+    void Sample();
     static bool AxisValid(const Binding &b, int row);
     static double AxisValue(const Binding &b, int row, int raw);
     Bindings bindings;
     std::array<bool, BindingCount> armed{};
-    QMap<SDL_JoystickID, Device> devices;
+    QMap<QString, Device> devices;
+    std::unique_ptr<NativeRigContext> native;
     QElapsedTimer scan;
     int steering = 0, throttle = 0, brake = 0;
     uint32_t buttons = 0;

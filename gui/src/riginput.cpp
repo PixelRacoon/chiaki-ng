@@ -2,6 +2,13 @@
 #include "riginput.h"
 #if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
 #include "controllermanager.h"
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#define DIRECTINPUT_VERSION 0x0800
+#include <dinput.h>
+#include <QMessageBox>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
@@ -19,6 +26,107 @@
 #include <QStringList>
 #include <algorithm>
 #include <cmath>
+
+
+struct NativeRigDevice {
+    IDirectInputDevice8W *device = nullptr;
+    QString name, key;
+    DIJOYSTATE2 state{};
+    int buttonCount = 0;
+    bool valid = false;
+    HRESULT result = E_FAIL;
+    ~NativeRigDevice() { if(device) { device->Unacquire(); device->Release(); } }
+    void Sample() {
+        valid = false;
+        if(!device) return;
+        result = device->Poll();
+        if(FAILED(result)) {
+            result = device->Acquire();
+            if(FAILED(result)) return;
+            device->Poll();
+        }
+        result = device->GetDeviceState(sizeof(state), &state);
+        if(result == DIERR_INPUTLOST || result == DIERR_NOTACQUIRED) {
+            result = device->Acquire();
+            if(SUCCEEDED(result)) {
+                device->Poll();
+                result = device->GetDeviceState(sizeof(state), &state);
+            }
+        }
+        valid = SUCCEEDED(result);
+    }
+    int Axis(int i) const {
+        const LONG a[] = {state.lX,state.lY,state.lZ,state.lRx,state.lRy,state.lRz,state.rglSlider[0],state.rglSlider[1]};
+        return valid && i>=0 && i<8 ? static_cast<int>(a[i]) : 0;
+    }
+};
+
+struct NativeRigContext {
+    IDirectInput8W *api = nullptr;
+    HWND window = nullptr;
+    QMap<QString,std::shared_ptr<NativeRigDevice>> devices;
+    QSet<QString> seen;
+    HRESULT result = E_FAIL;
+    NativeRigContext() {
+        const auto module = GetModuleHandleW(nullptr);
+        window = CreateWindowExW(0,L"STATIC",L"Chiaki Rig Input",WS_POPUP,0,0,1,1,nullptr,nullptr,module,nullptr);
+        result = DirectInput8Create(module,DIRECTINPUT_VERSION,IID_IDirectInput8W,reinterpret_cast<void **>(&api),nullptr);
+    }
+    ~NativeRigContext() {
+        devices.clear();
+        if(api) api->Release();
+        if(window) DestroyWindow(window);
+    }
+    static BOOL CALLBACK OnDevice(const DIDEVICEINSTANCEW *instance, void *arg) {
+        auto &ctx = *static_cast<NativeRigContext *>(arg);
+        const QString name = QString::fromWCharArray(instance->tszProductName);
+        const QString lower = name.toLower();
+        // Leave ordinary gamepads to Chiaki's existing SDL path.
+        if(lower.contains("dualsense") || lower.contains("dualshock") || lower.contains("wireless controller") ||
+           lower.contains("xbox") || lower.contains("xinput") || lower.contains("gamepad") ||
+           lower.contains("game pad")) return DIENUM_CONTINUE;
+        const GUID &g=instance->guidInstance;
+        const QString key = QString("DI:%1-%2-%3-%4|%5")
+            .arg(g.Data1,8,16,QChar('0')).arg(g.Data2,4,16,QChar('0')).arg(g.Data3,4,16,QChar('0'))
+            .arg(QString::fromLatin1(QByteArray(reinterpret_cast<const char *>(g.Data4),8).toHex())).arg(name);
+        ctx.seen.insert(key);
+        if(ctx.devices.contains(key)) return DIENUM_CONTINUE;
+        auto d = std::make_shared<NativeRigDevice>();
+        d->key=key; d->name=name;
+        d->result=ctx.api->CreateDevice(g,&d->device,nullptr);
+        if(SUCCEEDED(d->result))
+            d->result=d->device->SetDataFormat(&c_dfDIJoystick2);
+        if(SUCCEEDED(d->result))
+            d->result=d->device->SetCooperativeLevel(ctx.window,DISCL_BACKGROUND|DISCL_NONEXCLUSIVE);
+        if(SUCCEEDED(d->result)) {
+            DIDEVCAPS caps{};
+            caps.dwSize=sizeof(caps);
+            if(SUCCEEDED(d->device->GetCapabilities(&caps))) d->buttonCount=static_cast<int>(std::min<DWORD>(128,caps.dwButtons));
+            d->result=d->device->Acquire();
+            ctx.devices.insert(key,d);
+        }
+        return DIENUM_CONTINUE;
+    }
+    void Refresh() {
+        if(!api || !window) return;
+        seen.clear();
+        result=api->EnumDevices(DI8DEVCLASS_GAMECTRL,OnDevice,this,DIEDFL_ATTACHEDONLY);
+        if(FAILED(result)) return;
+        for(auto it=devices.begin();it!=devices.end();) {
+            if(!seen.contains(it.key())) { it.value()->valid=false; it=devices.erase(it); }
+            else ++it;
+        }
+    }
+};
+bool RigInput::Device::Attached() const {
+    return native ? native->valid : handle && SDL_JoystickGetAttached(handle);
+}
+int RigInput::Device::Axes() const { return native?8:SDL_JoystickNumAxes(handle); }
+int RigInput::Device::Buttons() const { return native?native->buttonCount:SDL_JoystickNumButtons(handle); }
+int RigInput::Device::Axis(int i) const { return native?native->Axis(i):SDL_JoystickGetAxis(handle,i); }
+bool RigInput::Device::Button(int i) const {
+    return native ? native->valid && i>=0 && i<native->buttonCount && (native->state.rgbButtons[i]&0x80) : SDL_JoystickGetButton(handle,i)!=0;
+}
 
 namespace {
 constexpr const char *names[] = {"Steering (left stick X)", "Throttle (R2)", "Brake (L2)", "Handbrake (R1)",
@@ -90,20 +198,33 @@ bool RigInput::IsReservedDevice(int index)
     if(!Candidate(index) || !Enabled()) return false;
     const auto key = DeviceKey(index);
     const auto config = Load();
-    return std::any_of(config.begin(),config.end(),[&](const Binding &b){return b.device == key;});
+    return std::any_of(config.begin(),config.end(),[&](const Binding &b){
+        return b.device == key || (b.device.startsWith("DI:") && b.device.section('|',1).compare(key.section('|',1),Qt::CaseInsensitive)==0);
+    });
 }
-RigInput::RigInput() : bindings(Load()) { Refresh(true); }
+RigInput::RigInput() : bindings(Load()), native(std::make_unique<NativeRigContext>()) { Refresh(true); Sample(); }
 RigInput::~RigInput()
 {
     for(const auto &d : devices) if(d.handle) SDL_JoystickClose(d.handle);
+    devices.clear();
 }
 void RigInput::Refresh(bool force)
 {
     if(!force && scan.isValid() && scan.elapsed() < 500) return;
     scan.restart();
+    native->Refresh();
+    for(auto it=devices.begin();it!=devices.end();) {
+        if(it->native && !native->devices.contains(it->key)) {
+            for(int i=0;i<BindingCount;++i) if(bindings[i].device==it->key) armed[i]=false;
+            it=devices.erase(it);
+        } else ++it;
+    }
+    for(auto it=native->devices.cbegin();it!=native->devices.cend();++it) {
+        if(!devices.contains(it.key())) devices.insert(it.key(),Device{it.key(),it.value()->name+" [DirectInput]",nullptr,it.value()});
+    }
     if(!(SDL_WasInit(SDL_INIT_JOYSTICK) & SDL_INIT_JOYSTICK)) return;
     for(auto it = devices.begin(); it != devices.end();) {
-        if(!SDL_JoystickGetAttached(it->handle)) {
+        if(it->handle && !SDL_JoystickGetAttached(it->handle)) {
             const QString key = it->key;
             for(int i=0;i<BindingCount;++i) if(bindings[i].device==key) armed[i]=false;
             SDL_JoystickClose(it->handle);
@@ -113,21 +234,27 @@ void RigInput::Refresh(bool force)
     for(int i=0;i<SDL_NumJoysticks();++i) {
         if(!Candidate(i)) continue;
         const auto id = SDL_JoystickGetDeviceInstanceID(i);
-        if(id < 0 || devices.contains(id)) continue;
+        const QString slot=QString("SDL:%1").arg(id);
+        if(id < 0 || devices.contains(slot)) continue;
         auto *joy = SDL_JoystickOpen(i);
         if(!joy) continue;
         const char *n = SDL_JoystickName(joy);
-        devices.insert(id, Device{DeviceKey(i),QString::fromUtf8(n ? n : "Unknown"),joy});
+        devices.insert(slot, Device{DeviceKey(i),QString::fromUtf8(n ? n : "Unknown")+" [SDL]",joy,{}});
     }
 }
-SDL_Joystick *RigInput::Find(const QString &key) const
+void RigInput::Sample()
+{
+    SDL_JoystickUpdate();
+    for(auto &d:devices) if(d.native) d.native->Sample();
+}
+RigInput::Device *RigInput::Find(const QString &key)
 {
     if(key.isEmpty()) return nullptr;
-    SDL_Joystick *found = nullptr;
-    for(const auto &d : devices) {
-        if(d.key != key || !SDL_JoystickGetAttached(d.handle)) continue;
-        if(found) return nullptr; // identical devices cannot be safely distinguished
-        found = d.handle;
+    Device *found = nullptr;
+    for(auto &d : devices) {
+        if(d.key != key || !d.Attached()) continue;
+        if(found) return nullptr;
+        found = &d;
     }
     return found;
 }
@@ -155,7 +282,7 @@ double RigInput::AxisValue(const Binding &b,int row,int raw)
 bool RigInput::Poll(bool active)
 {
     Refresh();
-    SDL_JoystickUpdate();
+    Sample();
     int steer=0, gas=0, stop=0;
     uint32_t pressed=0;
     for(int i=0;i<BindingCount;++i) {
@@ -163,8 +290,8 @@ bool RigInput::Poll(bool active)
         auto *joy=active?Find(b.device):nullptr;
         if(!joy || b.channel<0) { armed[i]=false; continue; }
         if(i<AxisCount) {
-            if(b.channel>=SDL_JoystickNumAxes(joy) || !AxisValid(b,i)) {armed[i]=false;continue;}
-            const auto v=AxisValue(b,i,SDL_JoystickGetAxis(joy,b.channel));
+            if(b.channel>=joy->Axes() || !AxisValid(b,i)) {armed[i]=false;continue;}
+            const auto v=AxisValue(b,i,joy->Axis(b.channel));
             if(!armed[i]) {
                 if(std::abs(v)<=0.05) armed[i]=true;
                 else continue;
@@ -174,8 +301,8 @@ bool RigInput::Poll(bool active)
             if(i==2) stop=static_cast<int>(std::lround(v*255));
             if(i==3 && v>=0.5) pressed |= CHIAKI_CONTROLLER_BUTTON_R1;
         } else {
-            if(b.channel>=SDL_JoystickNumButtons(joy)) {armed[i]=false;continue;}
-            const bool down=SDL_JoystickGetButton(joy,b.channel)!=0;
+            if(b.channel>=joy->Buttons()) {armed[i]=false;continue;}
+            const bool down=joy->Button(b.channel)!=0;
             if(!armed[i]) {if(!down) armed[i]=true; else continue;}
             if(down) pressed|=masks[i-AxisCount];
         }
@@ -198,12 +325,12 @@ void RigInput::Configure()
     auto values=Load();
     QDialog dlg;
     dlg.setWindowTitle("Chiaki Rig - Wheel and pedals");
-    dlg.resize(1020,760);
+    dlg.resize(1150,780);
     auto *outer=new QVBoxLayout(&dlg);
     auto *enabled=new QCheckBox("Enable wheel and pedal input");
     enabled->setChecked(Enabled());
     outer->addWidget(enabled);
-    auto *instructions=new QLabel("Select a device per input. Use Learn, move only the desired axis or press the desired button, then capture the calibration positions. For steering: center, left, right. For pedals: released and fully pressed. Release controls before connecting. USB devices with identical IDs are not used until only one is connected. Configure before starting a stream.");
+    auto *instructions=new QLabel("Select the [DirectInput] device first (or [SDL] if it works). Use Learn, move only the desired axis or press the desired button, then capture the calibration positions. For steering: center, left, right. For pedals: released and fully pressed. Release controls before connecting. USB devices with identical IDs are not used until only one is connected. Configure before starting a stream.");
     instructions->setWordWrap(true);
     outer->addWidget(instructions);
     auto *refresh=new QPushButton("Refresh USB devices");
@@ -271,20 +398,22 @@ void RigInput::Configure()
             stopLearning();
             auto *joy=reader.Find(values[i].device);
             if(!joy) { rows[i].live->setText("Select a connected device"); return; }
-            SDL_JoystickUpdate();
+            reader.Sample();
+            if(!joy->Attached()) return;
             baseline.fill(0);
-            const int count=i<AxisCount?SDL_JoystickNumAxes(joy):SDL_JoystickNumButtons(joy);
+            const int count=i<AxisCount?joy->Axes():joy->Buttons();
             for(int n=0;n<std::min(count,128);++n)
-                baseline[n]=i<AxisCount?SDL_JoystickGetAxis(joy,n):SDL_JoystickGetButton(joy,n);
+                baseline[n]=i<AxisCount?joy->Axis(n):joy->Button(n);
             learning=i; learnTime.restart(); rows[i].learn->setText("Move / press...");
         });
         if(i<AxisCount) {
             auto capture=[&,i](int which) {
                 auto &b=values[i];
                 auto *joy=reader.Find(b.device);
-                if(!joy || b.channel>=SDL_JoystickNumAxes(joy)) return;
-                SDL_JoystickUpdate();
-                const int raw=SDL_JoystickGetAxis(joy,b.channel);
+                if(!joy || b.channel>=joy->Axes()) return;
+                reader.Sample();
+                if(!joy->Attached()) return;
+                const int raw=joy->Axis(b.channel);
                 if(which==1) b.rest=raw;
                 if(which==2) b.negative=raw;
                 if(which==4) b.positive=raw;
@@ -308,16 +437,16 @@ void RigInput::Configure()
     QTimer timer;
     QObject::connect(&timer,&QTimer::timeout,&dlg,[&]{
         reader.Refresh();
-        SDL_JoystickUpdate();
+        reader.Sample();
         if(learning>=0) {
             auto *joy=reader.Find(values[learning].device);
             if(!joy || learnTime.elapsed()>12000) stopLearning();
             else {
-                const int count=learning<AxisCount?SDL_JoystickNumAxes(joy):SDL_JoystickNumButtons(joy);
+                const int count=learning<AxisCount?joy->Axes():joy->Buttons();
                 int best=-1, magnitude=learning<AxisCount?5000:0;
                 for(int n=0;n<std::min(count,128);++n) {
-                    const int delta=learning<AxisCount?std::abs(SDL_JoystickGetAxis(joy,n)-baseline[n]):
-                        (SDL_JoystickGetButton(joy,n) && !baseline[n]?1:0);
+                    const int delta=learning<AxisCount?std::abs(joy->Axis(n)-baseline[n]):
+                        (joy->Button(n) && !baseline[n]?1:0);
                     if(delta>magnitude) {magnitude=delta;best=n;}
                 }
                 if(best>=0) {rows[learning].channel->setValue(best);values[learning].captures=0;stopLearning();}
@@ -325,12 +454,15 @@ void RigInput::Configure()
         }
         QStringList summary;
         for(const auto &d:reader.devices) {
-            if(!SDL_JoystickGetAttached(d.handle)) continue;
+            if(!d.Attached()) {
+                if(d.native) summary<<d.name+QString(" | read failed 0x%1").arg(static_cast<quint32>(d.native->result),8,16,QChar('0'));
+                continue;
+            }
             QStringList axes, held;
-            for(int a=0;a<std::min(16,SDL_JoystickNumAxes(d.handle));++a)
-                axes<<QString("%1:%2").arg(a).arg(SDL_JoystickGetAxis(d.handle,a));
-            for(int b=0;b<std::min(128,SDL_JoystickNumButtons(d.handle));++b)
-                if(SDL_JoystickGetButton(d.handle,b)) held<<QString::number(b);
+            for(int a=0;a<std::min(16,d.Axes());++a)
+                axes<<QString("%1:%2").arg(a).arg(d.Axis(a));
+            for(int b=0;b<std::min(128,d.Buttons());++b)
+                if(d.Button(b)) held<<QString::number(b);
             summary<<d.name+" | axes "+axes.join(" ")+" | pressed "+held.join(",");
         }
         monitor->setText(summary.isEmpty()?"No raw racing devices detected. Check USB connection and PC mode.":summary.join("\n"));
@@ -340,12 +472,12 @@ void RigInput::Configure()
             QString msg="Not assigned";
             if(!b.device.isEmpty()) {
                 if(!joy) msg="Offline / ambiguous";
-                else if(i<AxisCount && b.channel<SDL_JoystickNumAxes(joy)) {
-                    const int raw=SDL_JoystickGetAxis(joy,b.channel);
+                else if(i<AxisCount && b.channel<joy->Axes()) {
+                    const int raw=joy->Axis(b.channel);
                     msg=QString("%1 | %2").arg(raw).arg(AxisValid(b,i)?
                         QString::number(std::lround(AxisValue(b,i,raw)*100))+"%":"Calibrate");
-                } else if(i>=AxisCount && b.channel<SDL_JoystickNumButtons(joy))
-                    msg=SDL_JoystickGetButton(joy,b.channel)?"Pressed":"Released";
+                } else if(i>=AxisCount && b.channel<joy->Buttons())
+                    msg=joy->Button(b.channel)?"Pressed":"Released";
                 else msg="Invalid index";
             }
             rows[i].live->setText(msg);
@@ -354,7 +486,22 @@ void RigInput::Configure()
     timer.start(50);
     auto *buttons=new QDialogButtonBox(QDialogButtonBox::Save|QDialogButtonBox::Cancel);
     outer->addWidget(buttons);
-    QObject::connect(buttons,&QDialogButtonBox::accepted,&dlg,&QDialog::accept);
+    QObject::connect(buttons,&QDialogButtonBox::accepted,&dlg,[&]{
+        if(enabled->isChecked()) {
+            QStringList invalid;
+            for(int i=0;i<AxisCount;++i) {
+                if(i==3 && values[i].device.isEmpty()) continue;
+                auto *joy=reader.Find(values[i].device);
+                if(!joy || values[i].channel>=joy->Axes() || !AxisValid(values[i],i))
+                    invalid<<QString::fromLatin1(names[i]);
+            }
+            if(!invalid.isEmpty()) {
+                QMessageBox::warning(&dlg,"Calibration required","These inputs must be connected and calibrated before enabling the rig:\n"+invalid.join("\n"));
+                return;
+            }
+        }
+        dlg.accept();
+    });
     QObject::connect(buttons,&QDialogButtonBox::rejected,&dlg,&QDialog::reject);
     if(dlg.exec()==QDialog::Accepted) {
         Save(values,enabled->isChecked());
