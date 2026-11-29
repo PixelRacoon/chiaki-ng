@@ -2,6 +2,10 @@ name: Build chiaki-ng Windows x86_64 (VC)
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-windows-x86.yml'
 
 permissions:
   contents: read
@@ -58,12 +62,21 @@ jobs:
       - name: Setup MSVC
         uses: ilammy/msvc-dev-cmd@v1
 
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+          architecture: 'x64'
+
       - name: Setup Qt
         uses: jurplel/install-qt-action@v4
         with:
-          version: "6.12.*"
+          version: "6.12.1"
           host: 'windows'
           target: 'desktop'
+          arch: 'win64_msvc2022_64'
+          setup-python: 'false'
+          aqtsource: 'git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4'
           modules: 'qtwebengine qtpositioning qtwebchannel qtwebsockets qtserialport'
 
       - name: Install pip dependencies
