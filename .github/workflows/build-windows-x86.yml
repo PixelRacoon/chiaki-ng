@@ -247,7 +247,14 @@ jobs:
           $clang = (Get-Command clang-cl.exe -ErrorAction Stop).Source.Replace('\','/')
           $deps = (Join-Path $env:GITHUB_WORKSPACE $env:dep_folder).Replace('\','/')
           $sdk = $env:VULKAN_SDK.Replace('\','/').TrimEnd('/')
-          if (!(Test-Path "$installed/vcpkg/status")) { throw 'vcpkg installed package database missing' }
+          $tripletDir = Join-Path $installed $env:triplet
+          $pkgconf = Join-Path $tripletDir 'tools/pkgconf/pkgconf.exe'
+          foreach ($required in @($pkgconf, (Join-Path $tripletDir 'include'), (Join-Path $tripletDir 'lib'))) {
+            if (!(Test-Path -LiteralPath $required)) { throw "Missing installed dependency: $required" }
+          }
+          & $pkgconf --version
+          if ($LASTEXITCODE -ne 0) { throw "Installed pkgconf failed: $LASTEXITCODE" }
+          Write-Host "Installed package files found in $tripletDir"
           Write-Host "Reusing installed vcpkg packages: $installed"
           $cmakeArgs = @(
             '-S', '.', '-B', 'build', '-G', 'Ninja'
