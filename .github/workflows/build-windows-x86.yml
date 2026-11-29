@@ -236,23 +236,46 @@ jobs:
           git apply --ignore-whitespace --verbose --directory=third-party/gf-complete/ scripts/windows-vc/gf-complete.patch
 
       - name: Configure chiaki-ng
+        shell: pwsh
+        env:
+          VCPKG_BINARY_SOURCES: clear
         run: |
-          cmake `
-          -S . `
-          -B build `
-          -G Ninja `
-          -DCMAKE_TOOLCHAIN_FILE:STRING="vcpkg/scripts/buildsystems/vcpkg.cmake" `
-          -DCMAKE_EXPORT_COMPILE_COMMANDS:BOOL=TRUE `
-          -DCMAKE_BUILD_TYPE=Release `
-          -DCHIAKI_ENABLE_CLI=OFF `
-          -DCHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER=ON `
-          -DCHIAKI_ENABLE_STEAMDECK_NATIVE=OFF `
-          -DPYTHON_EXECUTABLE="${{ env.pythonLocation }}\python.exe" `
-          -DCMAKE_PREFIX_PATH="${{ github.workspace }}\${{ env.dep_folder }};${{ env.VULKAN_SDK }}"
+          $ErrorActionPreference = 'Stop'
+          $installed = $env:VCPKG_INSTALLED_DIR.Replace('\','/')
+          $toolchain = (Join-Path $env:GITHUB_WORKSPACE 'vcpkg/scripts/buildsystems/vcpkg.cmake').Replace('\','/')
+          $ninja = (Get-Command ninja.exe -ErrorAction Stop).Source.Replace('\','/')
+          $clang = (Get-Command clang-cl.exe -ErrorAction Stop).Source.Replace('\','/')
+          $deps = (Join-Path $env:GITHUB_WORKSPACE $env:dep_folder).Replace('\','/')
+          $sdk = $env:VULKAN_SDK.Replace('\','/').TrimEnd('/')
+          if (!(Test-Path "$installed/vcpkg/status")) { throw 'vcpkg installed package database missing' }
+          Write-Host "Reusing installed vcpkg packages: $installed"
+          $cmakeArgs = @(
+            '-S', '.', '-B', 'build', '-G', 'Ninja'
+            "-DCMAKE_TOOLCHAIN_FILE:FILEPATH=$toolchain"
+            '-DVCPKG_MANIFEST_INSTALL:BOOL=OFF'
+            "-DVCPKG_INSTALLED_DIR:PATH=$installed"
+            "-DVCPKG_TARGET_TRIPLET=$env:triplet"
+            "-DCMAKE_MAKE_PROGRAM:FILEPATH=$ninja"
+            "-DCMAKE_C_COMPILER:FILEPATH=$clang"
+            "-DCMAKE_CXX_COMPILER:FILEPATH=$clang"
+            '-DCMAKE_EXPORT_COMPILE_COMMANDS:BOOL=TRUE'
+            '-DCMAKE_BUILD_TYPE=Release'
+            '-DCHIAKI_ENABLE_CLI=OFF'
+            '-DCHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER=ON'
+            '-DCHIAKI_ENABLE_STEAMDECK_NATIVE=OFF'
+            "-DPYTHON_EXECUTABLE=$env:pythonLocation/python.exe"
+            "-DCMAKE_PREFIX_PATH=$deps;$sdk"
+          )
+          & cmake @cmakeArgs
+          if ($LASTEXITCODE -ne 0) { throw "Chiaki configure failed: $LASTEXITCODE" }
 
       - name: Build chiaki-ng
+        shell: pwsh
+        env:
+          VCPKG_BINARY_SOURCES: clear
         run: |
-          cmake --build build --config Release --clean-first --target chiaki
+          cmake --build build --config Release --target chiaki
+          if ($LASTEXITCODE -ne 0) { throw "Chiaki build failed: $LASTEXITCODE" }
 
       - name: Prepare Qt deployment package
         run: |
