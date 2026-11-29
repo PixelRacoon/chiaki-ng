@@ -285,30 +285,61 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Chiaki build failed: $LASTEXITCODE" }
 
       - name: Prepare Qt deployment package
+        shell: pwsh
         run: |
-          mkdir chiaki-ng-Win
-          cp build\gui\chiaki.exe chiaki-ng-Win
-          cp build\third-party\cpp-steam-tools\cpp-steam-tools.dll chiaki-ng-Win
-          cp scripts\qtwebengine_import.qml gui\src\qml\
-          cp "${env:VCPKG_INSTALLED_DIR}\${{ env.triplet }}\bin\libcrypto-*-x64.dll" chiaki-ng-Win
-          cp "${env:VCPKG_INSTALLED_DIR}\${{ env.triplet }}\bin\libssl-*-x64.dll" chiaki-ng-Win
-          cp "${{ github.workspace }}\${{ env.dep_folder }}\bin\SDL2.dll" chiaki-ng-Win
-          cp "${{ github.workspace }}\${{ env.dep_folder }}\bin\SDL3.dll" chiaki-ng-Win
-          cp "${env:VCPKG_INSTALLED_DIR}\${{ env.triplet }}\bin\hidapi.dll" chiaki-ng-Win
-          cp "${env:VCPKG_INSTALLED_DIR}\${{ env.triplet }}\bin\fftw3.dll" chiaki-ng-Win
-          cp "${env:VCPKG_INSTALLED_DIR}\${{ env.triplet }}\bin\opus.dll" chiaki-ng-Win
-          cp "${env:VCPKG_INSTALLED_DIR}\${{ env.triplet }}\bin\libspeexdsp.dll" chiaki-ng-Win
-          cp "${env:VCPKG_INSTALLED_DIR}\${{ env.triplet }}\bin\lcms2.dll" chiaki-ng-Win
-          cp "${env:VCPKG_INSTALLED_DIR}\${{ env.triplet }}\bin\miniupnpc.dll" chiaki-ng-Win
-          cp "${env:VCPKG_INSTALLED_DIR}\${{ env.triplet }}\bin\json-c.dll" chiaki-ng-Win
-          cp "${{ github.workspace }}\${{ env.dep_folder }}\bin\swresample-*.dll" chiaki-ng-Win
-          cp "${{ github.workspace }}\${{ env.dep_folder }}\bin\avcodec-*.dll" chiaki-ng-Win
-          cp "${{ github.workspace }}\${{ env.dep_folder }}\bin\avutil-*.dll" chiaki-ng-Win
-          cp "${{ github.workspace }}\${{ env.dep_folder }}\bin\avformat-*.dll" chiaki-ng-Win
-          cp "${{ github.workspace }}\${{ env.dep_folder }}\bin\libplacebo-*.dll" chiaki-ng-Win
-          cp "${{ github.workspace }}\${{ env.dep_folder }}\bin\shaderc_shared.dll" chiaki-ng-Win
-          cp "${{ github.workspace }}\${{ env.dep_folder }}\bin\spirv-cross-c-shared.dll" chiaki-ng-Win
-          windeployqt.exe --no-translations --qmldir=gui\src\qml --release chiaki-ng-Win\chiaki.exe
+          $ErrorActionPreference = 'Stop'
+          $dest = Join-Path $env:GITHUB_WORKSPACE 'chiaki-ng-Win'
+          New-Item -ItemType Directory -Force $dest | Out-Null
+          Copy-Item 'build\gui\chiaki.exe' $dest -Force
+          Copy-Item 'build\third-party\cpp-steam-tools\cpp-steam-tools.dll' $dest -Force
+          Copy-Item 'scripts\qtwebengine_import.qml' 'gui\src\qml\' -Force
+          $vcpkgBin = Join-Path (Join-Path $env:VCPKG_INSTALLED_DIR $env:triplet) 'bin'
+          $depsBin = Join-Path (Join-Path $env:GITHUB_WORKSPACE $env:dep_folder) 'bin'
+          # Deploy all available release DLLs, including transitive dependencies.
+          # Preserve upstream's SDL2 compatibility DLL preference over vcpkg SDL2.
+          foreach ($dir in @($vcpkgBin, $depsBin)) {
+            $dlls = @(Get-ChildItem -LiteralPath $dir -File -Filter '*.dll')
+            if ($dlls.Count -eq 0) { throw "No release DLLs found in $dir" }
+            foreach ($dll in $dlls) {
+              Write-Host "Deploying $($dll.FullName)"
+              Copy-Item -LiteralPath $dll.FullName -Destination $dest -Force
+            }
+          }
+          $vulkanLoader = Join-Path $env:VULKAN_SDK 'Bin\vulkan-1.dll'
+          if (!(Test-Path (Join-Path $dest 'vulkan-1.dll')) -and (Test-Path $vulkanLoader)) {
+            Copy-Item -LiteralPath $vulkanLoader -Destination $dest
+          }
+          & windeployqt.exe --no-translations --qmldir=gui\src\qml --release (Join-Path $dest 'chiaki.exe')
+          if ($LASTEXITCODE -ne 0) { throw "windeployqt failed: $LASTEXITCODE" }
+          foreach ($file in @('chiaki.exe','cpp-steam-tools.dll','SDL2.dll','SDL3.dll','Qt6Core.dll','platforms\qwindows.dll')) {
+            if (!(Test-Path -LiteralPath (Join-Path $dest $file))) { throw "Missing runtime file: $file" }
+          }
+          & dumpbin.exe /DEPENDENTS (Join-Path $dest 'chiaki.exe')
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to inspect executable imports' }
+
+      - name: Smoke test packaged Chiaki
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dest = Join-Path $env:GITHUB_WORKSPACE 'chiaki-ng-Win'
+          # Do not use development DLLs or Qt plugins from the build environment.
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          foreach ($name in @('QT_PLUGIN_PATH','QML2_IMPORT_PATH','QML_IMPORT_PATH','QT_ROOT_DIR')) {
+            Remove-Item "Env:$name" -ErrorAction SilentlyContinue
+          }
+          $env:SDL_AUDIODRIVER = 'dummy'
+          $env:SDL_AUDIO_DRIVER = 'dummy'
+          $stdout = Join-Path $env:RUNNER_TEMP 'chiaki-smoke-out.txt'
+          $stderr = Join-Path $env:RUNNER_TEMP 'chiaki-smoke-err.txt'
+          $p = Start-Process -FilePath (Join-Path $dest 'chiaki.exe') -ArgumentList 'list' -WorkingDirectory $dest -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+          if (!$p.WaitForExit(60000)) {
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            throw 'Packaged chiaki.exe did not finish the list command within 60 seconds'
+          }
+          $p.WaitForExit()
+          Get-Content $stdout,$stderr -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) { throw "Packaged chiaki.exe exited with code $($p.ExitCode)" }
+          Write-Host 'Packaged Chiaki initialization and list command succeeded'
 
       - name: Package chiaki-ng
         run: |
