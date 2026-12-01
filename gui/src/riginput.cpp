@@ -2,6 +2,7 @@
 #include "riginput.h"
 #if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
 #include "controllermanager.h"
+#include "rigmotion.h"
 #include <QLibrary>
 #include <QCoreApplication>
 #include <QDir>
@@ -315,7 +316,7 @@ bool RigInput::SelfTest()
     api.JoystickDetachVirtual(idx);
     Binding steering;steering.rest=0;steering.negative=-32768;steering.positive=32767;steering.captures=7;
     Binding pedal;pedal.rest=32767;pedal.positive=-32768;pedal.captures=5;
-    return ok && RigHapticSignal::SelfTest() && AxisValue(steering,0,-32768)==-1 && AxisValue(steering,0,32767)==1 &&
+    return ok && RigHapticSignal::SelfTest() && RigMotion::SelfTest() && AxisValue(steering,0,-32768)==-1 && AxisValue(steering,0,32767)==1 &&
         AxisValue(pedal,1,32767)==0 && AxisValue(pedal,1,-32768)==1 && [] {
             Binding b; b.deadzone=0; b.gamma=0.5;
             if(std::abs(CurveValue(b,0,0.25)-0.5)>1e-9 || std::abs(CurveValue(b,0,-0.25)+0.5)>1e-9) return false;
@@ -413,7 +414,7 @@ bool RigInput::IsReservedDevice(int index)
         return b.device == key || ((b.device.startsWith("DI:") || b.device.startsWith("CLASSIC:")) && b.device.section('|',1).compare(key.section('|',1),Qt::CaseInsensitive)==0);
     });
 }
-RigInput::RigInput() : bindings(Load()), native(std::make_unique<NativeRigContext>()), feedback(std::make_unique<RigWheelFeedback>())
+RigInput::RigInput() : bindings(Load()), native(std::make_unique<NativeRigContext>()), feedback(std::make_unique<RigWheelFeedback>()), motion(std::make_unique<RigMotion>())
 {
     QSettings s("Chiaki","ChiakiRig");
     feedbackEnabled=s.value("RigFeedbackV1/enabled",false).toBool();
@@ -423,6 +424,7 @@ RigInput::RigInput() : bindings(Load()), native(std::make_unique<NativeRigContex
 }
 RigInput::~RigInput()
 {
+    motion.reset();
     feedback.reset();
     for(const auto &d : devices) if(d.handle) SDL_JoystickClose(d.handle);
     devices.clear();
@@ -574,17 +576,23 @@ bool RigInput::Poll(bool active)
     Sample();
     int steer=0, gas=0, stop=0;
     uint32_t pressed=0;
+    motionAxesReady=active;
+    motionSteer=motionGas=motionBrake=0;
     for(int i=0;i<BindingCount;++i) {
         const auto &b=bindings[i];
         auto *joy=active?Find(b.device):nullptr;
-        if(!joy || b.channel<0) { armed[i]=false; continue; }
+        if(!joy || b.channel<0) { if(i<3)motionAxesReady=false;armed[i]=false; continue; }
         if(i<AxisCount) {
-            if(b.channel>=joy->Axes() || !AxisValid(b,i)) {armed[i]=false;continue;}
+            if(b.channel>=joy->Axes() || !AxisValid(b,i)) {if(i<3)motionAxesReady=false;armed[i]=false;continue;}
             const auto v=AxisValue(b,i,joy->Axis(b.channel));
             if(!armed[i]) {
                 if(std::abs(RawAxisValue(b,i,joy->Axis(b.channel)))<=0.05 && std::abs(v)<=0.05) armed[i]=true;
-                else continue;
+                else {if(i<3)motionAxesReady=false;continue;}
             }
+            const double physical=RawAxisValue(b,i,joy->Axis(b.channel));
+            if(i==0)motionSteer=physical;
+            if(i==1)motionGas=physical;
+            if(i==2)motionBrake=physical;
             if(i==0) steer=static_cast<int>(std::lround(v*32767));
             if(i==1) gas=static_cast<int>(std::lround(v*255));
             if(i==2) stop=static_cast<int>(std::lround(v*255));
@@ -635,6 +643,9 @@ QString RigInput::UpdateFeedback(const RigHapticSignal::Reading &reading,bool ac
         feedback->retry.restart();
     return feedback->status;
 }
+void RigInput::ToggleMotion(){if(motion && motionAxesReady)motion->Toggle();}
+void RigInput::StopMotion(){if(motion)motion->Stop();}
+QString RigInput::UpdateMotion(bool active,RigHapticSignal &signal){return motion?motion->Tick(active && motionAxesReady,motionSteer,motionGas,motionBrake,signal):QString();}
 void RigInput::Configure()
 {
     ControllerManager::GetInstance();
@@ -665,6 +676,9 @@ void RigInput::Configure()
     ffbStatus->setWordWrap(true);
     ffbLayout->addWidget(ffbStatus,1);
     outer->addWidget(ffbBox);
+    auto *motionButton=new QPushButton("Motion / SimHub - axes, road feel, haptic frequency trigger");
+    outer->addWidget(motionButton);
+    QObject::connect(motionButton,&QPushButton::clicked,&dlg,[&]{RigMotion::Configure(&dlg);});
     QObject::connect(ffbTest,&QPushButton::clicked,&dlg,[&]{
         reader.Refresh(true);reader.Sample();reader.StopFeedback();
         auto *d=reader.Find(values[0].device);

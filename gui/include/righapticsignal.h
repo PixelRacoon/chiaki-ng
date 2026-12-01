@@ -73,6 +73,51 @@ public:
         }
         return r;
     }
+    struct Band {
+        bool fresh=false;
+        double peakHz=0, rms=0, fraction=0, totalRms=0;
+    };
+    Band AnalyzeBand(double low,double high) {
+        std::array<double,Capacity> x[2]{};
+        size_t n=0;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if(count<Capacity || Clock::now()-last>std::chrono::milliseconds(80))return {};
+            n=count;
+            for(int c=0;c<2;++c)for(size_t i=0;i<n;++i)x[c][i]=samples[c][(cursor+Capacity-n+i)%Capacity]/32768.0;
+        }
+        Band b;b.fresh=true;
+        double power[2]{},peak=0,bandPower=0,total=0;
+        for(int c=0;c<2;++c) {
+            double mean=0;for(size_t i=0;i<n;++i)mean+=x[c][i];mean/=n;
+            for(size_t i=0;i<n;++i) {x[c][i]-=mean;power[c]+=x[c][i]*x[c][i];}
+        }
+        b.totalRms=std::sqrt((std::max)(power[0],power[1])/n);
+        constexpr double pi=3.14159265358979323846;
+        // 40ms window = 25 Hz native bin spacing. Stereo energy is preserved,
+        // never sum opposite-polarity samples before spectral analysis.
+        for(int k=1;k<=int(n/2);++k) {
+            const double hz=3000.0*k/n;
+            double e=0;
+            for(int c=0;c<2;++c) {
+                double re=0,im=0;
+                for(size_t i=0;i<n;++i) {
+                    const double v=x[c][i]*(0.5-0.5*std::cos(2*pi*i/(n-1)));
+                    const double phase=2*pi*k*i/n;
+                    re+=v*std::cos(phase);im+=v*std::sin(phase);
+                }
+                e+=re*re+im*im;
+            }
+            total+=e;
+            if(hz>=low && hz<=high)bandPower+=e;
+            if(e>peak){peak=e;b.peakHz=hz;}
+        }
+        if(total>1e-12) {
+            b.fraction=std::clamp(bandPower/total,0.0,1.0);
+            b.rms=b.totalRms*std::sqrt(b.fraction);
+        }
+        return b;
+    }
     void Clear() {
         std::lock_guard<std::mutex> lock(mutex);
         cursor=count=0;last=Clock::time_point{};
@@ -98,8 +143,11 @@ public:
         if(!r.fresh || r.frames!=1 || r.left<0.24 || r.left>0.28 ||
            std::abs(r.left-r.right)>0.001 || std::abs(r.hz-50)>5 ||
            Strength(r,100,100)>0.100001 || Strength(r,3,4)<=0)return false;
+        const auto band=signal.AnalyzeBand(25,75);
+        const auto outside=signal.AnalyzeBand(200,350);
+        if(!band.fresh || band.peakHz!=50 || band.fraction<0.8 || outside.fraction>0.05)return false;
         signal.Clear();
-        return Strength(signal.Read(),10,20)==0;
+        return Strength(signal.Read(),10,20)==0 && !signal.AnalyzeBand(25,75).fresh;
     }
 private:
     static constexpr size_t Capacity=120;

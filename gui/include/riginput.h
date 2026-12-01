@@ -14,6 +14,7 @@
 struct NativeRigDevice;
 struct NativeRigContext;
 struct RigWheelFeedback;
+class RigMotion;
 
 class RigInput
 {
@@ -30,6 +31,9 @@ public:
     void Merge(ChiakiControllerState &state) const;
     QString UpdateFeedback(const RigHapticSignal::Reading &reading, bool active);
     void StopFeedback();
+    void ToggleMotion();
+    QString UpdateMotion(bool active,RigHapticSignal &signal);
+    void StopMotion();
 private:
     static constexpr int AxisCount = 4;
     static constexpr int BindingCount = AxisCount + 16;
@@ -67,6 +71,9 @@ private:
     std::unique_ptr<NativeRigContext> native;
     QElapsedTimer scan;
     std::unique_ptr<RigWheelFeedback> feedback;
+    std::unique_ptr<RigMotion> motion;
+    bool motionAxesReady=false;
+    double motionSteer=0,motionGas=0,motionBrake=0;
     bool feedbackEnabled=false;
     int feedbackLimit=3, feedbackBoost=4;
     int steering = 0, throttle = 0, brake = 0;

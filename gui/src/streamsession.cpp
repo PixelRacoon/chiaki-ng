@@ -690,6 +690,8 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 		connect(rig_timer, &QTimer::timeout, this, [this] {
 			const bool active=!input_block && QGuiApplication::applicationState() == Qt::ApplicationActive;
 			if(rig_input->Poll(active)) SendFeedbackState();
+			const QString motionStatus=rig_input->UpdateMotion(active && connected,rig_haptics);
+			if(motionStatus!=rig_motion_status) {rig_motion_status=motionStatus;CHIAKI_LOGI(log.GetChiakiLog(), "%s", qPrintable(motionStatus));}
 			const QString status=rig_input->UpdateFeedback(rig_haptics.Read(),active && connected);
 			if(status!=rig_feedback_status) {
 				rig_feedback_status=status;
@@ -854,6 +856,9 @@ void StreamSession::Start()
 
 void StreamSession::Stop()
 {
+#if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
+	if(rig_input)rig_input->StopMotion();
+#endif
 	mic_active.storeRelaxed(false);
 	chiaki_session_stop(&session);
 }
@@ -969,6 +974,12 @@ void StreamSession::HandleMouseMoveEvent(QMouseEvent *event, qreal width, qreal 
 
 void StreamSession::HandleKeyboardEvent(QKeyEvent *event)
 {
+#if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
+	if(event->key()==Qt::Key_F9 && rig_input) {
+		if(event->type()==QEvent::KeyPress && !event->isAutoRepeat() && connected && !input_block)rig_input->ToggleMotion();
+		return;
+	}
+#endif
 	if(!keyboard_controller_enabled)
 		return;
 	if(key_map.contains(Qt::Key(event->key())) == false)
