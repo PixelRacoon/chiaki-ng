@@ -32,7 +32,7 @@ public:
                 samples[ch][cursor]=v>=32768?int(v)-65536:int(v);
             }
             cursor=(cursor+1)%Capacity;
-            count=std::min(Capacity,count+1);
+            count=(std::min)(Capacity,count+1);
         }
     }
     Reading Read() {
@@ -58,7 +58,7 @@ public:
         const auto &wave=mono[energy[1]>energy[0]?1:0];
         // Periodic FFB is an approximation of the dominant vibration,
         // not an arbitrary-waveform or TRUEFORCE transport.
-        if(count>=60 && std::max(r.left,r.right)>0.0005) {
+        if(count>=60 && (std::max)(r.left,r.right)>0.0005) {
             int bestLag=0;double best=0.25;
             for(int lag=30;lag<=100 && size_t(lag+20)<=count;++lag) {
                 double xy=0,xx=0,yy=0;
@@ -79,7 +79,7 @@ public:
     }
     static double Strength(const Reading &r,int limit,int boost) {
         if(!r.fresh)return 0;
-        double rms=std::max(r.left,r.right);
+        double rms=(std::max)(r.left,r.right);
         if(rms<0.0005)return 0;
         return std::clamp(rms*std::clamp(boost,1,20),0.0,1.0)*std::clamp(limit,0,10)/100.0;
     }
