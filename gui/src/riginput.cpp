@@ -68,6 +68,8 @@ struct ClassicSDL {
     RIG_SDL_FUNCTION(JoystickDetachVirtual);
     RIG_SDL_FUNCTION(JoystickSetVirtualAxis);
     RIG_SDL_FUNCTION(JoystickIsHaptic);
+    RIG_SDL_FUNCTION(JoystickHasRumble);
+    RIG_SDL_FUNCTION(JoystickRumble);
     RIG_SDL_FUNCTION(HapticOpenFromJoystick);
     RIG_SDL_FUNCTION(HapticQuery);
     RIG_SDL_FUNCTION(HapticNewEffect);
@@ -90,6 +92,7 @@ struct ClassicSDL {
         RESOLVE(JoystickDetachVirtual); RESOLVE(JoystickSetVirtualAxis);
 #undef RESOLVE
 #define OPTIONAL(name) name = reinterpret_cast<decltype(name)>(library.resolve("SDL_" #name))
+        OPTIONAL(JoystickHasRumble); OPTIONAL(JoystickRumble);
         OPTIONAL(JoystickIsHaptic); OPTIONAL(HapticOpenFromJoystick); OPTIONAL(HapticQuery);
         OPTIONAL(HapticNewEffect); OPTIONAL(HapticUpdateEffect); OPTIONAL(HapticRunEffect);
         OPTIONAL(HapticStopEffect); OPTIONAL(HapticDestroyEffect); OPTIONAL(HapticClose);
@@ -155,60 +158,112 @@ struct NativeRigContext {
 };
 
 struct RigWheelFeedback {
-    std::shared_ptr<NativeRigDevice> wheel;
+    std::shared_ptr<NativeRigDevice> classic;
+    SDL_Joystick *wheel=nullptr;
     SDL_Haptic *haptic=nullptr;
     int effectId=-1;
     SDL_HapticEffect effect{};
-    QElapsedTimer lastRun,lastUpdate;
+    QElapsedTimer lastRun,lastUpdate,retry;
     QString status="FFB not initialized";
-    bool running=false;
+    bool running=false,rumble=false,mainHapticInit=false;
+    // The chosen input handle and its corresponding SDL library must match.
+    // Classic SDL2 handles are never passed to SDL2-compat (or vice versa).
+#define FFB_CALL(fn,...) (classic ? classic->api->fn(__VA_ARGS__) : SDL_##fn(__VA_ARGS__))
     ~RigWheelFeedback(){Close();}
+    QString Error(const QString &prefix) {
+        const char *err=FFB_CALL(GetError);
+        return prefix+": "+QString::fromUtf8(err?err:"unknown");
+    }
     void Stop() {
-        if(haptic && effectId>=0 && running)wheel->api->HapticStopEffect(haptic,effectId);
+        if(wheel && running) {
+            if(rumble) FFB_CALL(JoystickRumble,wheel,0,0,0);
+            else if(haptic && effectId>=0) FFB_CALL(HapticStopEffect,haptic,effectId);
+        }
         running=false;lastRun.invalidate();
     }
     void Close() {
         Stop();
         if(haptic) {
-            if(effectId>=0)wheel->api->HapticDestroyEffect(haptic,effectId);
-            wheel->api->HapticClose(haptic);
+            if(effectId>=0)FFB_CALL(HapticDestroyEffect,haptic,effectId);
+            FFB_CALL(HapticClose,haptic);
         }
-        haptic=nullptr;effectId=-1;wheel.reset();lastUpdate.invalidate();
+        haptic=nullptr;effectId=-1;rumble=false;
+        if(wheel && !classic) SDL_JoystickClose(wheel);
+        wheel=nullptr;classic.reset();lastUpdate.invalidate();
+        if(mainHapticInit) {SDL_QuitSubSystem(SDL_INIT_HAPTIC);mainHapticInit=false;}
     }
-    QString Error(const QString &prefix) {
-        return prefix+": "+QString::fromUtf8(wheel->api->GetError());
-    }
-    bool Open(const std::shared_ptr<NativeRigDevice> &d) {
-        if(wheel==d && haptic && effectId>=0)return true;
-        Close();wheel=d;
-        if(!wheel){status="FFB: no unambiguous Classic SDL2 steering device";return false;}
-        auto &api=*wheel->api;
-        if(!api.InitHaptic()){status="FFB: SDL haptic API unavailable";return false;}
-        if(api.JoystickIsHaptic(wheel->handle)!=1){status=Error("FFB: driver exposes no joystick haptics");return false;}
-        haptic=api.HapticOpenFromJoystick(wheel->handle);
-        if(!haptic){status=Error("FFB: could not open wheel");return false;}
-        const unsigned caps=api.HapticQuery(haptic);
-        if(!(caps&SDL_HAPTIC_SINE)){
-            status=QString("FFB: sine unsupported (capabilities 0x%1)").arg(caps,0,16);
-            Close();return false;
+    bool Open(SDL_Joystick *selected,const std::shared_ptr<NativeRigDevice> &native,const QString &name) {
+        SDL_Joystick *wanted=native?native->handle:selected;
+        if(wheel==wanted && classic==native && (rumble || (haptic && effectId>=0)))return true;
+        Close();classic=native;
+        if(!wanted){status="FFB: steering device not connected";return false;}
+        if(classic)wheel=classic->handle;
+        else {
+            // Own a second SDL reference to the exact selected device, so hot
+            // unplug or a controller-list refresh cannot leave a dangling handle.
+            const auto id=SDL_JoystickInstanceID(selected);
+            for(int i=0;i<SDL_NumJoysticks();++i) {
+                if(SDL_JoystickGetDeviceInstanceID(i)==id) {wheel=SDL_JoystickOpen(i);break;}
+            }
         }
-        effect={};
-        effect.type=SDL_HAPTIC_SINE;
-        effect.periodic.direction.type=SDL_HAPTIC_STEERING_AXIS;
-        effect.periodic.length=80;
-        effect.periodic.period=25;
-        effect.periodic.magnitude=0;
-        effectId=api.HapticNewEffect(haptic,&effect);
-        if(effectId<0){status=Error("FFB: could not create sine effect");Close();return false;}
-        status="FFB ready: "+d->name+" / periodic sine";
-        return true;
+        if(!wheel){status="FFB: cannot retain selected joystick";Close();return false;}
+        const QString backend=classic?"Classic SDL2":"SDL (same as steering)";
+        QString reason;
+        bool hapticReady=false;
+        if(classic)hapticReady=classic->api->InitHaptic();
+        else {
+            mainHapticInit=SDL_InitSubSystem(SDL_INIT_HAPTIC)==0;
+            hapticReady=mainHapticInit;
+        }
+        if(!hapticReady)reason=Error("Haptic initialization failed");
+        else if(FFB_CALL(JoystickIsHaptic,wheel)!=1)reason=Error("JoystickIsHaptic reports no FFB");
+        else {
+            haptic=FFB_CALL(HapticOpenFromJoystick,wheel);
+            if(!haptic)reason=Error("HapticOpenFromJoystick failed");
+            else {
+                const unsigned caps=FFB_CALL(HapticQuery,haptic);
+                if(caps&SDL_HAPTIC_SINE) {
+                    effect={};
+                    effect.type=SDL_HAPTIC_SINE;
+                    effect.periodic.direction.type=SDL_HAPTIC_STEERING_AXIS;
+                    effect.periodic.length=80;
+                    effect.periodic.period=25;
+                    effect.periodic.magnitude=0;
+                    effectId=FFB_CALL(HapticNewEffect,haptic,&effect);
+                    if(effectId>=0) {
+                        status=QString("FFB ready: %1 | %2 | sine (0x%3)").arg(name,backend).arg(caps,0,16);
+                        return true;
+                    }
+                    reason=Error("Sine effect creation failed");
+                } else reason=QString("Sine unsupported (0x%1)").arg(caps,0,16);
+                FFB_CALL(HapticClose,haptic);haptic=nullptr;
+            }
+        }
+        // Some HIDAPI wheels expose rumble but not the SDL haptic interface.
+        // Fall back only if this exact device advertises that capability.
+        const bool hasRumble=classic?(classic->api->JoystickHasRumble && classic->api->JoystickRumble &&
+            classic->api->JoystickHasRumble(wheel)):SDL_JoystickHasRumble(wheel);
+        if(hasRumble) {
+            rumble=true;status="Rumble ready: "+name+" | "+backend+" | "+reason;return true;
+        }
+        status="FFB unavailable: "+backend+" | "+reason+" | no joystick rumble";
+        Close();return false;
     }
     bool Play(double fraction,double hz,bool test=false) {
-        if(!haptic||effectId<0)return false;
-        if(!wheel->api->JoystickGetAttached(wheel->handle)){Close();status="FFB: wheel disconnected";return false;}
+        if(!wheel || (!rumble && (!haptic||effectId<0)))return false;
+        if(!FFB_CALL(JoystickGetAttached,wheel)){Close();status="FFB: wheel disconnected";return false;}
         fraction=std::clamp(fraction,0.0,test?0.02:0.10);
         if(fraction<0.0001){Stop();return true;}
-        auto &api=*wheel->api;
+        if(rumble) {
+            if(!lastRun.isValid()||lastRun.elapsed()>=20||test) {
+                const auto strength=static_cast<Uint16>(std::lround(fraction*65535));
+                if(FFB_CALL(JoystickRumble,wheel,strength,strength,test?150u:80u)<0) {
+                    status=Error("Joystick rumble failed");Close();return false;
+                }
+                running=true;lastRun.restart();
+            }
+            return true;
+        }
         const auto magnitude=static_cast<Sint16>(std::lround(fraction*32767));
         const auto period=static_cast<Uint16>(std::lround(1000/std::clamp(hz,30.0,80.0)));
         if(!lastUpdate.isValid()||lastUpdate.elapsed()>=20||test) {
@@ -216,18 +271,19 @@ struct RigWheelFeedback {
                effect.periodic.length!=(test?150u:80u)) {
                 effect.periodic.magnitude=magnitude;effect.periodic.period=period;
                 effect.periodic.length=test?150:80;
-                if(api.HapticUpdateEffect(haptic,effectId,&effect)<0) {
+                if(FFB_CALL(HapticUpdateEffect,haptic,effectId,&effect)<0) {
                     status=Error("FFB update failed");Close();return false;
                 }
             }
             lastUpdate.restart();
         }
         if(!running||!lastRun.isValid()||lastRun.elapsed()>=55||test) {
-            if(api.HapticRunEffect(haptic,effectId,1)<0){status=Error("FFB playback failed");Close();return false;}
+            if(FFB_CALL(HapticRunEffect,haptic,effectId,1)<0){status=Error("FFB playback failed");Close();return false;}
             running=true;lastRun.restart();
         }
         return true;
     }
+#undef FFB_CALL
 };
 
 bool RigInput::Device::Attached() const {
@@ -566,26 +622,17 @@ QString RigInput::UpdateFeedback(const RigHapticSignal::Reading &reading,bool ac
     if(!selected || !AxisValid(bindings[0],0)) {
         StopFeedback();return "FFB: steering not connected";
     }
-    std::shared_ptr<NativeRigDevice> target=selected->native;
-    if(!target) {
-        // SDL2-compat input may be used, but open the matching classic SDL2 wheel.
-        for(const auto &d:native->devices) {
-            if(d->name.compare(bindings[0].device.section('|',1),Qt::CaseInsensitive)!=0)continue;
-            if(target){StopFeedback();return "FFB: multiple matching devices";}
-            target=d;
-        }
-    }
-    if(!target){StopFeedback();return "FFB: matching classic wheel not found";}
-    const QString name=target->name.toLower();
+    const QString name=selected->name.toLower();
     if(!name.contains("rs50") && !name.contains("racing wheel") && !name.contains("g pro") && !name.contains("g29") && !name.contains("g923") && !name.contains("g920")) {
         StopFeedback();return "FFB: unrecognized wheel, output blocked";
     }
-    // Never repeatedly retry an unsupported device on each received packet.
-    if(!feedback->haptic && feedback->lastRun.isValid() && feedback->lastRun.elapsed()<2000)
+    if(!feedback->wheel && feedback->retry.isValid() && feedback->retry.elapsed()<2000)
         return feedback->status;
-    if(!feedback->Open(target)) {feedback->lastRun.restart();return feedback->status;}
+    if(!feedback->Open(selected->handle,selected->native,selected->name)) {
+        feedback->retry.restart();return feedback->status;
+    }
     if(!feedback->Play(RigHapticSignal::Strength(reading,feedbackLimit,feedbackBoost),reading.hz))
-        feedback->lastRun.restart();
+        feedback->retry.restart();
     return feedback->status;
 }
 void RigInput::Configure()
@@ -614,7 +661,7 @@ void RigInput::Configure()
     ffbLayout->addWidget(new QLabel("Signal gain"));ffbLayout->addWidget(ffbBoost);
     auto *ffbTest=new QPushButton("Test (2% / 150 ms)");
     ffbLayout->addWidget(ffbTest);
-    auto *ffbStatus=new QLabel("Uses configured steering wheel. TRUEFORCE not yet supported.");
+    auto *ffbStatus=new QLabel("Uses the same SDL device as steering. Sine FFB or supported rumble. TRUEFORCE not yet supported.");
     ffbStatus->setWordWrap(true);
     ffbLayout->addWidget(ffbStatus,1);
     outer->addWidget(ffbBox);
@@ -622,18 +669,11 @@ void RigInput::Configure()
         reader.Refresh(true);reader.Sample();reader.StopFeedback();
         auto *d=reader.Find(values[0].device);
         if(!d){ffbStatus->setText("Select the connected steering wheel first.");return;}
-        std::shared_ptr<NativeRigDevice> target=d->native;
-        if(!target)for(const auto &candidate:reader.native->devices) {
-            if(candidate->name.compare(values[0].device.section('|',1),Qt::CaseInsensitive)!=0)continue;
-            if(target){ffbStatus->setText("Ambiguous wheel");return;}
-            target=candidate;
-        }
-        if(!target){ffbStatus->setText("No matching classic wheel");return;}
-        const QString name=target->name.toLower();
+        const QString name=d->name.toLower();
         if(!name.contains("rs50")&&!name.contains("racing wheel")&&!name.contains("g pro")&&!name.contains("g29")&&!name.contains("g923")&&!name.contains("g920")){
             ffbStatus->setText("Unrecognized wheel; test blocked.");return;
         }
-        if(reader.feedback->Open(target))reader.feedback->Play(0.02,40,true);
+        if(reader.feedback->Open(d->handle,d->native,d->name))reader.feedback->Play(0.02,40,true);
         ffbStatus->setText(reader.feedback->status);
         QTimer::singleShot(180,&dlg,[&]{reader.StopFeedback();});
     });
