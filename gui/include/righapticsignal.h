@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
+#pragma once
+#include <array>
+#include <algorithm>
+#include <cmath>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <mutex>
+
+// Original PS5 haptics: signed little-endian 16-bit stereo at 3000 Hz.
+// Only a bounded, recent window is used; no delayed replay of network data.
+class RigHapticSignal {
+public:
+    using Clock=std::chrono::steady_clock;
+    struct Reading {
+        double left=0, right=0, hz=40;
+        bool fresh=false;
+        uint64_t frames=0;
+    };
+    void Push(const uint8_t *data,size_t bytes) {
+        if(!data || !bytes || bytes%4)return;
+        const auto now=Clock::now();
+        std::lock_guard<std::mutex> lock(mutex);
+        if(now-last>std::chrono::milliseconds(80)) count=cursor=0;
+        last=now; ++frames;
+        // A maximum of 40 ms of the most recent stereo samples.
+        size_t start=bytes>Capacity*4?bytes-Capacity*4:0;
+        for(size_t i=start;i<bytes;i+=4) {
+            for(int ch=0;ch<2;++ch) {
+                unsigned v=unsigned(data[i+ch*2])|(unsigned(data[i+ch*2+1])<<8);
+                samples[ch][cursor]=v>=32768?int(v)-65536:int(v);
+            }
+            cursor=(cursor+1)%Capacity;
+            count=std::min(Capacity,count+1);
+        }
+    }
+    Reading Read() {
+        std::lock_guard<std::mutex> lock(mutex);
+        Reading r; r.frames=frames;
+        if(!count || Clock::now()-last>std::chrono::milliseconds(80))return r;
+        r.fresh=true;
+        std::array<double,Capacity> mono[2]{};
+        double energy[2]{};
+        for(int ch=0;ch<2;++ch) {
+            double mean=0;
+            for(size_t i=0;i<count;++i) {
+                mono[ch][i]=samples[ch][(cursor+Capacity-count+i)%Capacity]/32768.0;
+                mean+=mono[ch][i];
+            }
+            mean/=count;
+            for(size_t i=0;i<count;++i) {
+                mono[ch][i]-=mean;
+                energy[ch]+=mono[ch][i]*mono[ch][i];
+            }
+        }
+        r.left=std::sqrt(energy[0]/count);r.right=std::sqrt(energy[1]/count);
+        const auto &wave=mono[energy[1]>energy[0]?1:0];
+        // Periodic FFB is an approximation of the dominant vibration,
+        // not an arbitrary-waveform or TRUEFORCE transport.
+        if(count>=60 && std::max(r.left,r.right)>0.0005) {
+            int bestLag=0;double best=0.25;
+            for(int lag=30;lag<=100 && size_t(lag+20)<=count;++lag) {
+                double xy=0,xx=0,yy=0;
+                for(size_t i=size_t(lag);i<count;++i) {
+                    const double a=wave[i],b=wave[i-lag];
+                    xy+=a*b;xx+=a*a;yy+=b*b;
+                }
+                const double corr=(xx>0 && yy>0)?xy/std::sqrt(xx*yy):0;
+                if(corr>best+0.015) {best=corr;bestLag=lag;}
+            }
+            if(bestLag)r.hz=std::clamp(3000.0/bestLag,30.0,80.0);
+        }
+        return r;
+    }
+    void Clear() {
+        std::lock_guard<std::mutex> lock(mutex);
+        cursor=count=0;last=Clock::time_point{};
+    }
+    static double Strength(const Reading &r,int limit,int boost) {
+        if(!r.fresh)return 0;
+        double rms=std::max(r.left,r.right);
+        if(rms<0.0005)return 0;
+        return std::clamp(rms*std::clamp(boost,1,20),0.0,1.0)*std::clamp(limit,0,10)/100.0;
+    }
+    static bool SelfTest() {
+        RigHapticSignal signal;
+        std::array<uint8_t,480> b{};
+        for(int i=0;i<120;++i) {
+            int16_t v=static_cast<int16_t>(std::lround(12000*std::sin(6.283185307179586*50*i/3000)));
+            uint16_t u=static_cast<uint16_t>(v);
+            b[4*i]=uint8_t(u); b[4*i+1]=uint8_t(u>>8);
+            // opposite polarity confirms separate stereo analysis
+            u=static_cast<uint16_t>(-v);b[4*i+2]=uint8_t(u);b[4*i+3]=uint8_t(u>>8);
+        }
+        signal.Push(b.data(),b.size());
+        const auto r=signal.Read();
+        if(!r.fresh || r.frames!=1 || r.left<0.24 || r.left>0.28 ||
+           std::abs(r.left-r.right)>0.001 || std::abs(r.hz-50)>5 ||
+           Strength(r,100,100)>0.100001 || Strength(r,3,4)<=0)return false;
+        signal.Clear();
+        return Strength(signal.Read(),10,20)==0;
+    }
+private:
+    static constexpr size_t Capacity=120;
+    std::mutex mutex;
+    std::array<int,Capacity> samples[2]{};
+    size_t cursor=0,count=0;
+    uint64_t frames=0;
+    Clock::time_point last{};
+};

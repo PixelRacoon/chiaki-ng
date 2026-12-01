@@ -566,7 +566,7 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 
 	if (connect_info.enable_dualsense)
 	{
-		ChiakiAudioSink haptics_sink;
+		ChiakiAudioSink haptics_sink = {};
 		haptics_sink.user = this;
 		haptics_sink.frame_cb = HapticsFrameCb;
 		chiaki_session_set_haptics_sink(&session, &haptics_sink);
@@ -688,8 +688,13 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 		rig_timer = new QTimer(this);
 		rig_timer->setTimerType(Qt::PreciseTimer);
 		connect(rig_timer, &QTimer::timeout, this, [this] {
-			if(rig_input->Poll(!input_block && QGuiApplication::applicationState() == Qt::ApplicationActive))
-				SendFeedbackState();
+			const bool active=!input_block && QGuiApplication::applicationState() == Qt::ApplicationActive;
+			if(rig_input->Poll(active)) SendFeedbackState();
+			const QString status=rig_input->UpdateFeedback(rig_haptics.Read(),active && connected);
+			if(status!=rig_feedback_status) {
+				rig_feedback_status=status;
+				CHIAKI_LOGI(log.GetChiakiLog(), "%s", qPrintable(status));
+			}
 		});
 		rig_timer->start(8);
 	}
@@ -2233,6 +2238,10 @@ void StreamSession::PushHapticsFrame(uint8_t *buf, size_t buf_size)
 		CHIAKI_LOGE(log.GetChiakiLog(), "Haptics audio has invalid size: %zu", buf_size);
 		return;
 	}
+#if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
+	// Copy raw haptics before the upstream controller-specific conversion or early returns.
+	rig_haptics.Push(buf,buf_size);
+#endif
 
 #if CHIAKI_GUI_ENABLE_STEAMDECK_NATIVE
 	if(sdeck && haptics_handheld > 0 && enable_steamdeck_haptics)

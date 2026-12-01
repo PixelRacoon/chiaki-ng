@@ -198,6 +198,8 @@ class StreamSession : public QObject
 #if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
 		std::unique_ptr<RigInput> rig_input;
 		QTimer *rig_timer = nullptr;
+		RigHapticSignal rig_haptics;
+		QString rig_feedback_status;
 #endif
 #if CHIAKI_GUI_ENABLE_SETSU
 		Setsu *setsu;
