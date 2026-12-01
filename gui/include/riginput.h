@@ -32,6 +32,8 @@ private:
     struct Binding {
         QString device;
         int channel = 0, rest = 0, negative = 0, positive = 0, captures = 0;
+        double gamma = 1.0, deadzone = -1.0, saturation = 100.0, minOutput = 0.0;
+        int wheelRange = 900;
     };
     struct Device {
         QString key, name;
@@ -52,6 +54,8 @@ private:
     Device *Find(const QString &key);
     void Sample();
     static bool AxisValid(const Binding &b, int row);
+    static double RawAxisValue(const Binding &b, int row, int raw);
+    static double CurveValue(const Binding &b, int row, double input);
     static double AxisValue(const Binding &b, int row, int raw);
     Bindings bindings;
     std::array<bool, BindingCount> armed{};

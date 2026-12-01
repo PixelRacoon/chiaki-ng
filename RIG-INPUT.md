@@ -10,3 +10,6 @@ VisionMotion v1.32 uses pygame / native SDL2, event pumping and a timed axis swe
 
 ## 1.2.1
 Driver range assignment bypasses timed movement learning for a known axis. Steering uses the normalized signed SDL range; pedal driver range requires the released reading to be near an endpoint. Learning only requires movement in one direction, reports actual raw variation, and does not use a short sweep as full travel. Displayed raw minima/maxima distinguish missing input from an overly restrictive binding rule. Partial input setups can be tested without completing every axis. No physical hardware verification yet.
+
+## 1.3 response curves and LAN
+Each axis has a persistent Curve dialog. Physical input, signed steering and trigger output, actual protocol values and an estimated steering angle (set the full G HUB wheel range) are shown live. Exponent below 1 increases initial sensitivity; above 1 reduces it. Saturation, deadzone and optional anti-deadzone are independently adjustable. Existing bindings remain compatible. The self-test verifies endpoints, symmetry, gamma and monotonicity. The main screen labels the upstream manual IP connection explicitly as LAN/IP; select an already registered console and local IP. This connection has an empty PSN DUID and does not rely on discovery or PSN holepunch. No console firmware/network behaviour is changed or verified.

@@ -8,7 +8,8 @@ import org.streetpea.chiaking
 import "controls" as C
 
 DialogView {
-    title: qsTr("Add Manual Console")
+    title: qsTr("Add LAN / IP Console")
+    header: qsTr("For local play without PSN, enter the console\u0027s local IP address and select an already registered console. Start the PS5 manually for the first offline test.")
     buttonText: qsTr("Add")
     buttonEnabled: hostField.text.trim() && (consoleCombo.model[consoleCombo.currentIndex].index != -1)
     onAccepted: {
@@ -29,7 +30,7 @@ DialogView {
 
             Label {
                 Layout.alignment: Qt.AlignRight
-                text: qsTr("Host:")
+                text: qsTr("Console IP / Host:")
             }
 
             C.TextField {

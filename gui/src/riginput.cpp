@@ -6,6 +6,14 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QMessageBox>
+#include <QPainter>
+#include <QPainterPath>
+#include <QDoubleSpinBox>
+#include <QGroupBox>
+#include <QProgressBar>
+#include <QSlider>
+#include <QPalette>
+#include <functional>
 #include <QHash>
 #include <QPair>
 #include <QCheckBox>
@@ -154,7 +162,17 @@ bool RigInput::SelfTest()
     Binding steering;steering.rest=0;steering.negative=-32768;steering.positive=32767;steering.captures=7;
     Binding pedal;pedal.rest=32767;pedal.positive=-32768;pedal.captures=5;
     return ok && AxisValue(steering,0,-32768)==-1 && AxisValue(steering,0,32767)==1 &&
-        AxisValue(pedal,1,32767)==0 && AxisValue(pedal,1,-32768)==1;
+        AxisValue(pedal,1,32767)==0 && AxisValue(pedal,1,-32768)==1 && [] {
+            Binding b; b.deadzone=0; b.gamma=0.5;
+            if(std::abs(CurveValue(b,0,0.25)-0.5)>1e-9 || std::abs(CurveValue(b,0,-0.25)+0.5)>1e-9) return false;
+            b.gamma=2.0;
+            if(std::abs(CurveValue(b,1,0.5)-0.25)>1e-9) return false;
+            b.gamma=1.0;b.saturation=50;b.deadzone=5;b.minOutput=10;
+            if(CurveValue(b,1,0.04)!=0 || CurveValue(b,1,0.5)!=1) return false;
+            double previous=0;
+            for(int i=0;i<=1000;++i) {const double v=CurveValue(b,1,i/1000.0);if(v<previous||v>1) return false;previous=v;}
+            return true;
+        }();
 }
 
 namespace {
@@ -187,6 +205,11 @@ RigInput::Bindings RigInput::Load()
         b.negative = s.value(keyFor(i,"negative"),0).toInt();
         b.positive = s.value(keyFor(i,"positive"),0).toInt();
         b.captures = s.value(keyFor(i,"captures"),0).toInt();
+        b.gamma = std::clamp(s.value(keyFor(i,"gamma"),1.0).toDouble(),0.25,3.0);
+        b.deadzone = std::clamp(s.value(keyFor(i,"deadzone"),i==0?1.5:2.0).toDouble(),0.0,20.0);
+        b.saturation = std::clamp(s.value(keyFor(i,"saturation"),100.0).toDouble(),30.0,100.0);
+        b.minOutput = std::clamp(s.value(keyFor(i,"minOutput"),0.0).toDouble(),0.0,30.0);
+        b.wheelRange = std::clamp(s.value(keyFor(i,"wheelRange"),900).toInt(),180,2160);
     }
     return out;
 }
@@ -201,6 +224,11 @@ void RigInput::Save(const Bindings &values, bool enabled)
         s.setValue(keyFor(i,"negative"),b.negative);
         s.setValue(keyFor(i,"positive"),b.positive);
         s.setValue(keyFor(i,"captures"),b.captures);
+        s.setValue(keyFor(i,"gamma"),b.gamma);
+        s.setValue(keyFor(i,"deadzone"),b.deadzone);
+        s.setValue(keyFor(i,"saturation"),b.saturation);
+        s.setValue(keyFor(i,"minOutput"),b.minOutput);
+        s.setValue(keyFor(i,"wheelRange"),b.wheelRange);
     }
     s.setValue("RigInputV1/enabled",enabled);
     s.sync();
@@ -294,19 +322,89 @@ bool RigInput::AxisValid(const Binding &b, int row)
                std::abs(b.negative-b.rest)>=512 && std::abs(b.positive-b.rest)>=512;
     return (b.captures & 5)==5 && std::abs(b.positive-b.rest)>=512;
 }
-double RigInput::AxisValue(const Binding &b,int row,int raw)
+double RigInput::RawAxisValue(const Binding &b,int row,int raw)
 {
     if(!AxisValid(b,row)) return 0;
-    double value;
     if(row==0) {
-        const bool right = (raw-b.rest)*(double)(b.positive-b.rest)>=0;
-        value = (raw-b.rest)/(double)((right?b.positive:b.negative)-b.rest);
-        value = std::clamp(value,0.0,1.0);
-        value = std::max(0.0,(value-0.015)/0.985);
-        return right?value:-value;
+        const bool right=(raw-b.rest)*double(b.positive-b.rest)>=0;
+        const double magnitude=std::clamp((raw-b.rest)/double((right?b.positive:b.negative)-b.rest),0.0,1.0);
+        return right?magnitude:-magnitude;
     }
-    value = std::clamp((raw-b.rest)/(double)(b.positive-b.rest),0.0,1.0);
-    return std::max(0.0,(value-0.02)/0.98);
+    return std::clamp((raw-b.rest)/double(b.positive-b.rest),0.0,1.0);
+}
+double RigInput::CurveValue(const Binding &b,int row,double input)
+{
+    const double dead=std::clamp(b.deadzone<0?(row==0?1.5:2.0):b.deadzone,0.0,20.0)/100.0;
+    const double sat=std::clamp(b.saturation,30.0,100.0)/100.0;
+    const double x=std::abs(std::clamp(input,row==0?-1.0:0.0,1.0));
+    if(x<=dead) return 0;
+    if(x>=sat) return input<0?-1.0:1.0;
+    const double u=std::clamp((x-dead)/(sat-dead),0.0,1.0);
+    const double min=std::clamp(b.minOutput,0.0,30.0)/100.0;
+    const double y=min+(1.0-min)*std::pow(u,std::clamp(b.gamma,0.25,3.0));
+    return input<0?-y:y;
+}
+double RigInput::AxisValue(const Binding &b,int row,int raw)
+{
+    return CurveValue(b,row,RawAxisValue(b,row,raw));
+}
+
+namespace {
+class CurveGraph : public QWidget {
+public:
+    bool steering;
+    double input=0, output=0;
+    bool connected=false;
+    std::function<double(double)> curve;
+    explicit CurveGraph(bool steer,QWidget *parent=nullptr):QWidget(parent),steering(steer) {
+        setMinimumSize(420,230);
+        setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);
+    }
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const auto pal=palette();
+        p.fillRect(rect(),pal.color(QPalette::Base));
+        const QRectF r=QRectF(rect()).adjusted(49,20,-21,-44);
+        const double lo=steering?-1.0:0.0;
+        auto pt=[&](double x,double y){return QPointF(r.left()+(x-lo)/(1.0-lo)*r.width(),r.bottom()-(y-lo)/(1.0-lo)*r.height());};
+        const auto fg=pal.color(QPalette::Text);
+        for(int i=0;i<=4;++i) {
+            double v=lo+(1.0-lo)*i/4.0;
+            p.setPen(QPen(pal.color(QPalette::Mid),std::abs(v)<0.001?1.3:0.6));
+            p.drawLine(pt(v,lo),pt(v,1));
+            p.drawLine(pt(lo,v),pt(1,v));
+            p.setPen(fg);
+            p.drawText(QRectF(pt(v,lo).x()-23,r.bottom()+3,46,16),Qt::AlignCenter,QString::number(qRound(v*100)));
+            p.drawText(QRectF(1,pt(lo,v).y()-8,43,16),Qt::AlignRight|Qt::AlignVCenter,QString::number(qRound(v*100)));
+        }
+        p.setPen(QPen(pal.color(QPalette::Mid),1,Qt::DashLine));
+        p.drawLine(pt(lo,lo),pt(1,1));
+        if(curve) {
+            QPainterPath path;
+            path.moveTo(pt(lo,curve(lo)));
+            for(int i=1;i<=400;++i) {
+                double x=lo+(1.0-lo)*i/400.0;
+                path.lineTo(pt(x,curve(x)));
+            }
+            p.setPen(QPen(pal.color(QPalette::Highlight),2.5));
+            p.drawPath(path);
+        }
+        if(connected) {
+            const QPointF dot=pt(input,output);
+            p.setPen(QPen(fg,1,Qt::DotLine));
+            p.drawLine(pt(input,lo),dot);
+            p.drawLine(pt(lo,output),dot);
+            p.setBrush(pal.color(QPalette::Highlight));
+            p.setPen(QPen(fg,1));
+            p.drawEllipse(dot,5,5);
+        }
+        p.setPen(fg);
+        p.drawText(QRectF(r.left(),r.bottom()+21,r.width(),20),Qt::AlignCenter,QStringLiteral("Physical input (%)"));
+        p.drawText(QRectF(r.left(),0,r.width(),18),Qt::AlignLeft,QStringLiteral("PS5 controller output (%)"));
+    }
+};
 }
 bool RigInput::Poll(bool active)
 {
@@ -322,7 +420,7 @@ bool RigInput::Poll(bool active)
             if(b.channel>=joy->Axes() || !AxisValid(b,i)) {armed[i]=false;continue;}
             const auto v=AxisValue(b,i,joy->Axis(b.channel));
             if(!armed[i]) {
-                if(std::abs(v)<=0.05) armed[i]=true;
+                if(std::abs(RawAxisValue(b,i,joy->Axis(b.channel)))<=0.05 && std::abs(v)<=0.05) armed[i]=true;
                 else continue;
             }
             if(i==0) steer=static_cast<int>(std::lround(v*32767));
@@ -354,12 +452,12 @@ void RigInput::Configure()
     auto values=Load();
     QDialog dlg;
     dlg.setWindowTitle("Chiaki Rig - Wheel and pedals");
-    dlg.resize(1020,780);
+    dlg.resize(1180,780);
     auto *outer=new QVBoxLayout(&dlg);
     auto *enabled=new QCheckBox("Enable wheel and pedal input");
     enabled->setChecked(Enabled());
     outer->addWidget(enabled);
-    auto *instructions=new QLabel("Choose the device and axis, then use Driver range for steering (centered) or a released pedal. Alternatively click Learn and move the control once in either direction. Live raw values and observed min/max below distinguish a frozen input from a rejected assignment. Invert reverses steering. Configure before streaming.");
+    auto *instructions=new QLabel("Choose the device and axis, then use Driver range for steering (centered) or a released pedal. Alternatively click Learn and move the control once in either direction. Live raw values and observed min/max below distinguish a frozen input from a rejected assignment. Invert reverses steering. Open Curve to tune each axis and view the live PS5 output. Configure before streaming.");
     instructions->setWordWrap(true);
     outer->addWidget(instructions);
     auto *refresh=new QPushButton("Refresh USB devices");
@@ -437,6 +535,93 @@ void RigInput::Configure()
                     b.rest=raw; b.positive=raw>0?-32768:32767; b.captures=5;
                 }
                 result->setText(QString("%1: driver range assigned; confirm the live output moves correctly.").arg(QString::fromLatin1(names[i])));
+            });
+            auto *curveButton=new QPushButton("Curve");
+            grid->addWidget(curveButton,i,7);
+            QObject::connect(curveButton,&QPushButton::clicked,&dlg,[&,i]{
+                stopLearning();
+                QDialog curveDlg(&dlg);
+                curveDlg.setWindowTitle(QString("Response curve - %1").arg(QString::fromLatin1(names[i])));
+                curveDlg.resize(640,610);
+                Binding draft=values[i];
+                auto *layout=new QVBoxLayout(&curveDlg);
+                auto *desc=new QLabel("The graph and live marker use the same mapping as Remote Play. Exponent below 1 makes small movements stronger; above 1 softens them. Saturation sets where full controller output begins. Minimum output can compensate for a game's deadzone.");
+                desc->setWordWrap(true);
+                layout->addWidget(desc);
+                auto *graph=new CurveGraph(i==0,&curveDlg);
+                graph->curve=[&](double input){return CurveValue(draft,i,input);};
+                layout->addWidget(graph,1);
+                auto *live=new QLabel;
+                live->setWordWrap(true);
+                layout->addWidget(live);
+                auto *bar=new QProgressBar;
+                bar->setRange(i==0?-32767:0,i==0?32767:255);
+                bar->setTextVisible(false);
+                layout->addWidget(bar);
+                auto *form=new QFormLayout;
+                layout->addLayout(form);
+                auto addControl=[&](const QString &label,double &field,double low,double high,double step,const QString &suffix) {
+                    auto *row=new QWidget;
+                    auto *h=new QHBoxLayout(row);
+                    h->setContentsMargins(0,0,0,0);
+                    auto *slider=new QSlider(Qt::Horizontal);
+                    auto *spin=new QDoubleSpinBox;
+                    const int scale=100;
+                    slider->setRange(qRound(low*scale),qRound(high*scale));
+                    slider->setSingleStep(qRound(step*scale));
+                    spin->setRange(low,high);spin->setDecimals(2);spin->setSingleStep(step);spin->setSuffix(suffix);
+                    spin->setValue(field);slider->setValue(qRound(field*scale));
+                    h->addWidget(slider,1);h->addWidget(spin);
+                    form->addRow(label,row);
+                    auto *ptr=&field;
+                    QObject::connect(spin,&QDoubleSpinBox::valueChanged,&curveDlg,[=](double v){*ptr=v;slider->setValue(qRound(v*scale));graph->update();});
+                    QObject::connect(slider,&QSlider::valueChanged,&curveDlg,[=](int v){spin->setValue(v/double(scale));});
+                    return spin;
+                };
+                if(draft.deadzone<0)draft.deadzone=i==0?1.5:2.0;
+                auto *gamma=addControl("Response exponent",draft.gamma,0.25,3.0,0.05,"");
+                auto *dead=addControl("Input deadzone",draft.deadzone,0,20,0.5," %");
+                auto *sat=addControl("Full output at",draft.saturation,30,100,1," %");
+                auto *minimum=addControl("Minimum output",draft.minOutput,0,30,1," %");
+                if(i==0) {
+                    auto *range=new QSpinBox;
+                    range->setRange(180,2160);range->setSingleStep(30);range->setValue(draft.wheelRange);range->setSuffix(" deg");
+                    form->addRow("Wheel range (match G HUB)",range);
+                    QObject::connect(range,&QSpinBox::valueChanged,&curveDlg,[&](int n){draft.wheelRange=n;});
+                }
+                auto *presets=new QHBoxLayout;
+                layout->addLayout(presets);
+                auto preset=[&](const QString &label,double g){
+                    auto *button=new QPushButton(label);
+                    presets->addWidget(button);
+                    QObject::connect(button,&QPushButton::clicked,&curveDlg,[=]{gamma->setValue(g);});
+                };
+                preset("Responsive",0.65);preset("Linear",1.0);preset("Precise",1.65);
+                auto *reset=new QPushButton("Reset");
+                presets->addWidget(reset);
+                QObject::connect(reset,&QPushButton::clicked,&curveDlg,[=]{gamma->setValue(1);dead->setValue(i==0?1.5:2);sat->setValue(100);minimum->setValue(0);});
+                auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
+                layout->addWidget(buttons);
+                QObject::connect(buttons,&QDialogButtonBox::accepted,&curveDlg,&QDialog::accept);
+                QObject::connect(buttons,&QDialogButtonBox::rejected,&curveDlg,&QDialog::reject);
+                QTimer preview;
+                auto tick=[&]{
+                    auto *joy=reader.Find(draft.device);
+                    graph->connected=joy && draft.channel>=0 && draft.channel<joy->Axes() && AxisValid(draft,i);
+                    graph->input=graph->connected?RawAxisValue(draft,i,joy->Axis(draft.channel)):0;
+                    graph->output=CurveValue(draft,i,graph->input);
+                    const int sent=qRound(graph->output*(i==0?32767:255));
+                    bar->setValue(sent);
+                    if(!graph->connected) live->setText("No valid live axis. Assign the device and axis first.");
+                    else if(i==0) live->setText(QString("Wheel: %1% (~%2 deg)  |  Left stick X: %3%  (%4 / 32767)")
+                        .arg(graph->input*100,0,'f',1).arg(graph->input*draft.wheelRange/2.0,0,'f',1).arg(graph->output*100,0,'f',1).arg(sent));
+                    else live->setText(QString("Pedal: %1%  |  %2: %3%  (%4 / 255)")
+                        .arg(graph->input*100,0,'f',1).arg(i==1?"R2":i==2?"L2":"R1 threshold").arg(graph->output*100,0,'f',1).arg(sent));
+                    graph->update();
+                };
+                QObject::connect(&preview,&QTimer::timeout,&curveDlg,tick);
+                tick();preview.start(30);
+                if(curveDlg.exec()==QDialog::Accepted) values[i]=draft;
             });
             if(i==0) {
                 auto *invert=new QPushButton("Invert");
@@ -557,8 +742,7 @@ void RigInput::Configure()
                 if(!joy) msg="Offline / ambiguous";
                 else if(i<AxisCount && b.channel<joy->Axes()) {
                     const int raw=joy->Axis(b.channel);
-                    msg=QString("%1 | %2").arg(raw).arg(AxisValid(b,i)?
-                        QString::number(std::lround(AxisValue(b,i,raw)*100))+"%":"Learn once");
+                    msg=AxisValid(b,i)?QString("%1 | %2% -> %3%").arg(raw).arg(qRound(RawAxisValue(b,i,raw)*100)).arg(qRound(AxisValue(b,i,raw)*100)):QString("%1 | Learn once").arg(raw);
                 } else if(i>=AxisCount && b.channel<joy->Buttons())
                     msg=joy->Button(b.channel)?"Pressed":"Released";
                 else msg="Invalid index";
