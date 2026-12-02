@@ -6,6 +6,9 @@
 #include <QLibrary>
 #include <QCoreApplication>
 #include <QDir>
+#include <QFileInfo>
+#include <QProcess>
+#include <QHostAddress>
 #include <QMessageBox>
 #include <QPainter>
 #include <QPainterPath>
@@ -277,10 +280,12 @@ RigInput::RigInput(bool preview) : bindings(Load()), motion(std::make_unique<Rig
     if(preview || std::any_of(bindings.begin(),bindings.end(),[](const Binding &b){return b.device.startsWith("CLASSIC:");}))
         native=std::make_unique<NativeRigContext>();
     inputEnabled=Enabled();
+    tfEnabled=!preview && TrueforceBridgeEnabled();
     Refresh(true);Sample();
 }
 RigInput::~RigInput()
 {
+    StopFeedback();
     motion.reset();
     for(const auto &d : devices) if(d.handle) SDL_JoystickClose(d.handle);
     devices.clear();
@@ -481,12 +486,35 @@ void RigInput::Merge(ChiakiControllerState &state) const
     if(inputEnabled)MergeAxes(state,steering,throttle,brake,buttons);
 }
 QString RigInput::InputStatus() const {return inputStatus;}
-// Wheel motor output deliberately disabled: SDL periodic/rumble effects can
-// change the wheel's centering/torque. Keep PS5 haptic capture for motion.
-void RigInput::StopFeedback() {}
-QString RigInput::UpdateFeedback(const RigHapticSignal::Reading &,bool)
+// TRUEFORCE integration through a separate audio-source process and TF4ALL.
+ // No wheel motor, SDK, HID or SDL haptic calls in Chiaki.
+bool RigInput::TrueforceBridgeEnabled(){
+    QSettings s("Chiaki","ChiakiRig");
+    return s.value("RigTrueforceBridgeV1/enabled",false).toBool();
+}
+void RigInput::StopFeedback(){
+    if(tfSending)tfSocket.writeDatagram(QByteArray("CTF1",4),QHostAddress::LocalHost,30790);
+    tfSending=false;tfLast.invalidate();
+}
+QString RigInput::UpdateFeedback(RigHapticSignal &signal,bool active)
 {
-    return "Wheel motor output disabled (TRUEFORCE backend not implemented)";
+    // Drain even when inactive so a later start never replays old samples.
+    auto pcm=signal.TakePcm();
+    if(!tfEnabled || !active){
+        StopFeedback();
+        return tfEnabled?"TRUEFORCE bridge paused":"TRUEFORCE bridge disabled";
+    }
+    if(!pcm.empty()){
+        QByteArray packet("CTF1",4);
+        packet.append(reinterpret_cast<const char*>(pcm.data()),qsizetype(pcm.size()));
+        if(tfSocket.writeDatagram(packet,QHostAddress::LocalHost,30790)!=packet.size()){
+            StopFeedback();return "TRUEFORCE bridge UDP error: "+tfSocket.errorString();
+        }
+        tfSending=true;tfLast.restart();
+    }
+    if(tfSending && tfLast.isValid() && tfLast.elapsed()>80)StopFeedback();
+    return tfSending?"TRUEFORCE bridge sending PS5 PCM to localhost:30790 (helper receipt not confirmed)":
+        "TRUEFORCE bridge waiting for PS5 haptic PCM";
 }
 QString RigInput::ToggleMotion(bool startOnly){
     if(!motion)return "Motion unavailable";
@@ -530,11 +558,22 @@ void RigInput::Configure(bool inStream,QWindow *parent)
     auto *enabled=new QCheckBox("Enable wheel and pedal input");
     enabled->setChecked(Enabled());
     outer->addWidget(enabled);
-    auto *ffbBox=new QGroupBox("PS5 haptics to wheel");
+    auto *ffbBox=new QGroupBox("PS5 haptics to TRUEFORCE (experimental TF4ALL bridge)");
     auto *ffbLayout=new QVBoxLayout(ffbBox);
-    auto *ffbStatus=new QLabel("Wheel motor output disabled: experimental SDL FFB removed to preserve normal steering. TRUEFORCE is not implemented. PS5 haptics remain available to Motion / SimHub.");
+    auto *tfEnable=new QCheckBox("Forward original PS5 haptics to TRUEFORCE audio helper");
+    tfEnable->setChecked(TrueforceBridgeEnabled());
+    ffbLayout->addWidget(tfEnable);
+    auto *ffbStatus=new QLabel("Requires the separate Trueforce For All (TF4ALL) SimHub plugin and a virtual audio output. Select chiaki-rig-haptics.exe as its per-game audio capture process. Chiaki never writes steering forces; TF4ALL handles the wheel. Verify normal centering at low strength. Do not run competing TRUEFORCE senders.");
     ffbStatus->setWordWrap(true);
     ffbLayout->addWidget(ffbStatus);
+    auto *tfHelper=new QPushButton("Open TRUEFORCE audio helper");
+    ffbLayout->addWidget(tfHelper);
+    QObject::connect(tfHelper,&QPushButton::clicked,&dlg,[&]{
+        const QString root=QCoreApplication::applicationDirPath();
+        const QString program=QDir(root).filePath("chiaki-rig-haptics.exe");
+        if(!QFileInfo::exists(program) || !QProcess::startDetached(program,{},root))
+            QMessageBox::warning(&dlg,"TRUEFORCE bridge","Helper executable is missing or could not start. Use the complete Windows package.");
+    });
     outer->addWidget(ffbBox);
     auto *motionButton=new QPushButton("Motion / SimHub - axes, road feel, haptic frequency trigger");
     outer->addWidget(motionButton);
@@ -855,6 +894,7 @@ void RigInput::Configure(bool inStream,QWindow *parent)
         Save(values,enabled->isChecked());
         QSettings ffbSettings("Chiaki","ChiakiRig");
         ffbSettings.setValue("RigFeedbackV1/enabled",false);
+        ffbSettings.setValue("RigTrueforceBridgeV1/enabled",tfEnable->isChecked());
         ffbSettings.sync();
         QMetaObject::invokeMethod(ControllerManager::GetInstance(),"UpdateAvailableControllers",Qt::DirectConnection);
     }

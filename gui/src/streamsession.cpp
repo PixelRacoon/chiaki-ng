@@ -725,7 +725,7 @@ void StreamSession::ReloadRigInput()
     rig_input.reset();
     rig_feedback_status.clear();rig_motion_status.clear();
     rig_haptics.Clear();
-    if((!RigInput::Enabled() && !RigMotion::Enabled()) || rig_settings_suspended)return;
+    if((!RigInput::Enabled() && !RigMotion::Enabled() && !RigInput::TrueforceBridgeEnabled()) || rig_settings_suspended)return;
     rig_input=std::make_unique<RigInput>();
     if(!rig_timer) {
         rig_timer=new QTimer(this);
@@ -741,7 +741,7 @@ void StreamSession::ReloadRigInput()
                 if(motionStatus.startsWith("Motion disarmed:") || motionStatus.startsWith("Motion UDP send failed") || motionStatus.startsWith("Motion UDP transmitting"))
                     emit RigStatusMessage(motionStatus);
             }
-            const QString status=rig_input->UpdateFeedback(rig_haptics.Read(),active && connected);
+            const QString status=rig_input->UpdateFeedback(rig_haptics,active && connected);
             if(status!=rig_feedback_status) {rig_feedback_status=status;CHIAKI_LOGI(log.GetChiakiLog(),"%s",qPrintable(status));}
         });
     }
@@ -908,7 +908,7 @@ void StreamSession::Start()
 void StreamSession::Stop()
 {
 #if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
-	if(rig_input)rig_input->StopMotion();
+	if(rig_input){rig_input->StopMotion();rig_input->StopFeedback();}
 #endif
 	mic_active.storeRelaxed(false);
 	chiaki_session_stop(&session);

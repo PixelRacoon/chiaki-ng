@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <vector>
 
 // Original PS5 haptics: signed little-endian 16-bit stereo at 3000 Hz.
 // Only a bounded, recent window is used; no delayed replay of network data.
@@ -22,8 +23,15 @@ public:
         if(!data || !bytes || bytes%4)return;
         const auto now=Clock::now();
         std::lock_guard<std::mutex> lock(mutex);
-        if(now-last>std::chrono::milliseconds(80)) count=cursor=0;
+        if(now-last>std::chrono::milliseconds(80)) count=cursor=pendingBytes=0;
         last=now; ++frames;
+        // Independent, bounded FIFO for an optional waveform consumer.
+        // Never block the audio producer on the receiver or replay stale data.
+        const size_t copyBytes=(std::min)(bytes,pending.size());
+        const size_t keep=(std::min)(pendingBytes,pending.size()-copyBytes);
+        if(keep)std::move(pending.begin()+pendingBytes-keep,pending.begin()+pendingBytes,pending.begin());
+        std::copy_n(data+bytes-copyBytes,copyBytes,pending.begin()+keep);
+        pendingBytes=keep+copyBytes;
         // A maximum of 40 ms of the most recent stereo samples.
         size_t start=bytes>Capacity*4?bytes-Capacity*4:0;
         for(size_t i=start;i<bytes;i+=4) {
@@ -34,6 +42,13 @@ public:
             cursor=(cursor+1)%Capacity;
             count=(std::min)(Capacity,count+1);
         }
+    }
+    std::vector<uint8_t> TakePcm() {
+        std::lock_guard<std::mutex> lock(mutex);
+        if(Clock::now()-last>std::chrono::milliseconds(80))pendingBytes=0;
+        std::vector<uint8_t> out(pending.begin(),pending.begin()+pendingBytes);
+        pendingBytes=0;
+        return out;
     }
     Reading Read() {
         std::lock_guard<std::mutex> lock(mutex);
@@ -120,7 +135,7 @@ public:
     }
     void Clear() {
         std::lock_guard<std::mutex> lock(mutex);
-        cursor=count=0;last=Clock::time_point{};
+        cursor=count=pendingBytes=0;last=Clock::time_point{};
     }
     static double Strength(const Reading &r,int limit,int boost) {
         if(!r.fresh)return 0;
@@ -139,6 +154,8 @@ public:
             u=static_cast<uint16_t>(-v);b[4*i+2]=uint8_t(u);b[4*i+3]=uint8_t(u>>8);
         }
         signal.Push(b.data(),b.size());
+        const auto pcm=signal.TakePcm();
+        if(pcm.size()!=b.size() || !std::equal(pcm.begin(),pcm.end(),b.begin()) || !signal.TakePcm().empty())return false;
         const auto r=signal.Read();
         if(!r.fresh || r.frames!=1 || r.left<0.24 || r.left>0.28 ||
            std::abs(r.left-r.right)>0.001 || std::abs(r.hz-50)>5 ||
@@ -153,6 +170,8 @@ private:
     static constexpr size_t Capacity=120;
     std::mutex mutex;
     std::array<int,Capacity> samples[2]{};
+    std::array<uint8_t,480> pending{};
+    size_t pendingBytes=0;
     size_t cursor=0,count=0;
     uint64_t frames=0;
     Clock::time_point last{};

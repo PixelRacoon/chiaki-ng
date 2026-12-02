@@ -324,6 +324,7 @@ jobs:
           $dest = Join-Path $env:GITHUB_WORKSPACE 'chiaki-ng-Win'
           New-Item -ItemType Directory -Force $dest | Out-Null
           Copy-Item 'build\gui\chiaki.exe' $dest -Force
+          Copy-Item 'build\gui\chiaki-rig-haptics.exe' $dest -Force
           Copy-Item 'build\third-party\cpp-steam-tools\cpp-steam-tools.dll' $dest -Force
           Copy-Item 'scripts\qtwebengine_import.qml' 'gui\src\qml\' -Force
           $vcpkgBin = Join-Path (Join-Path $env:VCPKG_INSTALLED_DIR $env:triplet) 'bin'
@@ -345,7 +346,7 @@ jobs:
           }
           & windeployqt.exe --no-translations --qmldir=gui\src\qml --release (Join-Path $dest 'chiaki.exe')
           if ($LASTEXITCODE -ne 0) { throw "windeployqt failed: $LASTEXITCODE" }
-          foreach ($file in @('chiaki.exe','cpp-steam-tools.dll','SDL2.dll','SDL3.dll','SDL2-rig.dll','Qt6Core.dll','platforms\qwindows.dll')) {
+          foreach ($file in @('chiaki.exe','chiaki-rig-haptics.exe','cpp-steam-tools.dll','SDL2.dll','SDL3.dll','SDL2-rig.dll','Qt6Core.dll','platforms\qwindows.dll')) {
             if (!(Test-Path -LiteralPath (Join-Path $dest $file))) { throw "Missing runtime file: $file" }
           }
           & dumpbin.exe /DEPENDENTS (Join-Path $dest 'chiaki.exe')

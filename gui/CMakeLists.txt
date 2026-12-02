@@ -122,6 +122,13 @@ if (${Qt6WebEngineQuick_FOUND})
 endif()
 target_link_libraries(chiaki SDL2::SDL2)
 
+if(WIN32 AND CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
+    add_executable(chiaki-rig-haptics WIN32 src/rigtrueforceaudio.cpp)
+    target_link_libraries(chiaki-rig-haptics PRIVATE Qt::Core Qt::Widgets Qt::Network SDL2::SDL2)
+    add_dependencies(chiaki chiaki-rig-haptics)
+    install(TARGETS chiaki-rig-haptics RUNTIME DESTINATION bin)
+endif()
+
 if(CHIAKI_ENABLE_SPEEX)
   target_link_libraries(chiaki PkgConfig::SpeexDSP)
   target_compile_definitions(chiaki PRIVATE CHIAKI_GUI_ENABLE_SPEEX)
