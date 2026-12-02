@@ -201,11 +201,7 @@ public:
     Q_INVOKABLE void initPsnAuth(const QUrl &url, const QJSValue &callback);
     Q_INVOKABLE void psnCancel(bool stop_thread);
     Q_INVOKABLE void refreshPsnToken();
-    Q_INVOKABLE void openRigSettings() {
-#if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
-        if(!session) RigInput::Configure();
-#endif
-    }
+    Q_INVOKABLE void openRigSettings();
     Q_INVOKABLE void beginControllerMapping(bool reset_mapping);
     Q_INVOKABLE void creatingControllerMapping(bool creating_controller_mapping);
     Q_INVOKABLE void updateButton(int chiaki_button, QString physical_button, int new_index);
@@ -335,6 +331,7 @@ private:
     bool controller_mapping_in_progress = false;
     bool enable_analog_stick_mapping = false;
     bool resume_session = false;
+    bool rig_settings_open = false;
     bool settings_allocd = false;
     HostMAC auto_connect_mac = {};
     QString auto_connect_nickname = "";

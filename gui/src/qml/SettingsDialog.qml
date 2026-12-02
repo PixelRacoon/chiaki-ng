@@ -2558,7 +2558,7 @@ DialogView {
                         C.Button {
                             Layout.alignment: Qt.AlignHCenter
                             visible: Qt.platform.os === "windows"
-                            enabled: !Chiaki.session
+                            enabled: !Chiaki.session || Chiaki.session.connected
                             text: "Rig Edition - Wheel and Pedals"
                             onClicked: Chiaki.openRigSettings()
                         }

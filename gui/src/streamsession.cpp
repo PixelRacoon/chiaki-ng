@@ -683,23 +683,7 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 	}
 	UpdateGamepads();
 #if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
-	if(RigInput::Enabled()) {
-		rig_input = std::make_unique<RigInput>();
-		rig_timer = new QTimer(this);
-		rig_timer->setTimerType(Qt::PreciseTimer);
-		connect(rig_timer, &QTimer::timeout, this, [this] {
-			const bool active=!input_block && QGuiApplication::applicationState() == Qt::ApplicationActive;
-			if(rig_input->Poll(active)) SendFeedbackState();
-			const QString motionStatus=rig_input->UpdateMotion(active && connected,rig_haptics);
-			if(motionStatus!=rig_motion_status) {rig_motion_status=motionStatus;CHIAKI_LOGI(log.GetChiakiLog(), "%s", qPrintable(motionStatus));}
-			const QString status=rig_input->UpdateFeedback(rig_haptics.Read(),active && connected);
-			if(status!=rig_feedback_status) {
-				rig_feedback_status=status;
-				CHIAKI_LOGI(log.GetChiakiLog(), "%s", qPrintable(status));
-			}
-		});
-		rig_timer->start(8);
-	}
+	ReloadRigInput();
 #endif
 	QTimer *packet_loss_timer = new QTimer(this);
 	packet_loss_timer->setInterval(200);
@@ -730,6 +714,54 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 
 	StartAudioOutDrainThread();
 }
+
+#if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
+void StreamSession::ReloadRigInput()
+{
+    if(rig_timer)rig_timer->stop();
+    rig_input.reset();
+    rig_feedback_status.clear();rig_motion_status.clear();
+    rig_haptics.Clear();
+    if(!RigInput::Enabled() || rig_settings_suspended)return;
+    rig_input=std::make_unique<RigInput>();
+    if(!rig_timer) {
+        rig_timer=new QTimer(this);
+        rig_timer->setTimerType(Qt::PreciseTimer);
+        connect(rig_timer,&QTimer::timeout,this,[this] {
+            if(!rig_input || rig_settings_suspended)return;
+            const bool active=!input_block && QGuiApplication::applicationState()==Qt::ApplicationActive;
+            if(rig_input->Poll(active))SendFeedbackState();
+            const QString motionStatus=rig_input->UpdateMotion(active && connected,rig_haptics);
+            if(motionStatus!=rig_motion_status) {rig_motion_status=motionStatus;CHIAKI_LOGI(log.GetChiakiLog(),"%s",qPrintable(motionStatus));}
+            const QString status=rig_input->UpdateFeedback(rig_haptics.Read(),active && connected);
+            if(status!=rig_feedback_status) {rig_feedback_status=status;CHIAKI_LOGI(log.GetChiakiLog(),"%s",qPrintable(status));}
+        });
+    }
+    rig_timer->start(8);
+}
+void StreamSession::SuspendRigSettings()
+{
+    if(rig_settings_suspended)return;
+    rig_settings_suspended=true;
+    if(rig_timer)rig_timer->stop();
+    if(rig_input) {
+        rig_input->StopMotion();
+        rig_input->StopFeedback();
+        rig_input.reset();
+    }
+    rig_haptics.Clear();
+    SendFeedbackState();
+}
+void StreamSession::ResumeRigSettings()
+{
+    if(!rig_settings_suspended)return;
+    rig_settings_suspended=false;
+    // Apply persisted mappings/curves/FFB/motion options without touching transport.
+    ReloadRigInput();
+    UpdateGamepads();
+    SendFeedbackState();
+}
+#endif
 
 StreamSession::~StreamSession()
 {
@@ -1301,6 +1333,13 @@ void StreamSession::DpadSendFeedbackState()
 {
 	ChiakiControllerState state;
 	chiaki_controller_state_set_idle(&state);
+#if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
+	if(rig_settings_suspended) {
+		chiaki_controller_state_set_idle(&keyboard_state);
+		chiaki_session_set_controller_state(&session,&state);
+		return;
+	}
+#endif
 
 #if CHIAKI_GUI_ENABLE_SETSU
 	// setsu is the one that potentially has gyro/accel/orient so copy that directly first
@@ -1360,6 +1399,13 @@ void StreamSession::SendFeedbackState()
 {
 	ChiakiControllerState state;
 	chiaki_controller_state_set_idle(&state);
+#if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
+	if(rig_settings_suspended) {
+		chiaki_controller_state_set_idle(&keyboard_state);
+		chiaki_session_set_controller_state(&session,&state);
+		return;
+	}
+#endif
 
 #if CHIAKI_GUI_ENABLE_SETSU
 	// setsu is the one that potentially has gyro/accel/orient so copy that directly first

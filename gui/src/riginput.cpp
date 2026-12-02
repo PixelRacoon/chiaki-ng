@@ -15,6 +15,7 @@
 #include <QSlider>
 #include <QPalette>
 #include <QDebug>
+#include <QWindow>
 #include <functional>
 #include <QHash>
 #include <QPair>
@@ -646,15 +647,25 @@ QString RigInput::UpdateFeedback(const RigHapticSignal::Reading &reading,bool ac
 void RigInput::ToggleMotion(){if(motion && motionAxesReady)motion->Toggle();}
 void RigInput::StopMotion(){if(motion)motion->Stop();}
 QString RigInput::UpdateMotion(bool active,RigHapticSignal &signal){return motion?motion->Tick(active && motionAxesReady,motionSteer,motionGas,motionBrake,signal):QString();}
-void RigInput::Configure()
+void RigInput::Configure(bool inStream,QWindow *parent)
 {
     ControllerManager::GetInstance();
     RigInput reader;
     auto values=Load();
     QDialog dlg;
-    dlg.setWindowTitle("Chiaki Rig - Wheel and pedals");
+    dlg.setWindowTitle(inStream?"Chiaki Rig - Live stream settings":"Chiaki Rig - Wheel and pedals");
+    if(inStream) {
+        dlg.setWindowFlag(Qt::WindowStaysOnTopHint,true);
+        dlg.winId();
+        if(parent && dlg.windowHandle())dlg.windowHandle()->setTransientParent(parent);
+    }
     dlg.resize(1180,780);
     auto *outer=new QVBoxLayout(&dlg);
+    if(inStream) {
+        auto *notice=new QLabel("PS5 stream stays connected. Game inputs, automatic FFB and motion are paused while editing. Save & return applies settings immediately. Release all axes before driving; F9 re-arms motion.");
+        notice->setWordWrap(true);
+        outer->addWidget(notice);
+    }
     auto *enabled=new QCheckBox("Enable wheel and pedal input");
     enabled->setChecked(Enabled());
     outer->addWidget(enabled);
@@ -691,7 +702,7 @@ void RigInput::Configure()
         ffbStatus->setText(reader.feedback->status);
         QTimer::singleShot(180,&dlg,[&]{reader.StopFeedback();});
     });
-    auto *instructions=new QLabel("Choose the device and axis, then use Driver range for steering (centered) or a released pedal. Alternatively click Learn and move the control once in either direction. Live raw values and observed min/max below distinguish a frozen input from a rejected assignment. Invert reverses steering. Open Curve to tune each axis and view the live PS5 output. Configure before streaming.");
+    auto *instructions=new QLabel("Choose the device and axis, then use Driver range for steering (centered) or a released pedal. Alternatively click Learn and move the control once in either direction. Live raw values and observed min/max below distinguish a frozen input from a rejected assignment. Invert reverses steering. Open Curve to tune each axis and view the live PS5 output.");
     instructions->setWordWrap(true);
     outer->addWidget(instructions);
     auto *refresh=new QPushButton("Refresh USB devices");
@@ -986,6 +997,7 @@ void RigInput::Configure()
     });
     timer.start(20);
     auto *buttons=new QDialogButtonBox(QDialogButtonBox::Save|QDialogButtonBox::Cancel);
+    if(inStream)buttons->button(QDialogButtonBox::Save)->setText("Save & return to game");
     outer->addWidget(buttons);
     QObject::connect(buttons,&QDialogButtonBox::accepted,&dlg,[&]{
         if(enabled->isChecked()) {

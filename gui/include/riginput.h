@@ -11,6 +11,7 @@
 #include <memory>
 #include "righapticsignal.h"
 
+class QWindow;
 struct NativeRigDevice;
 struct NativeRigContext;
 struct RigWheelFeedback;
@@ -25,7 +26,7 @@ public:
     RigInput &operator=(const RigInput &) = delete;
     static bool Enabled();
     static bool IsReservedDevice(int index);
-    static void Configure();
+    static void Configure(bool inStream=false,QWindow *parent=nullptr);
     static bool SelfTest();
     bool Poll(bool active);
     void Merge(ChiakiControllerState &state) const;

@@ -198,6 +198,8 @@ class StreamSession : public QObject
 #if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
 		std::unique_ptr<RigInput> rig_input;
 		QTimer *rig_timer = nullptr;
+		bool rig_settings_suspended = false;
+		void ReloadRigInput();
 		RigHapticSignal rig_haptics;
 		QString rig_feedback_status;
 		QString rig_motion_status;
@@ -349,6 +351,10 @@ class StreamSession : public QObject
 		bool IsConnecting()	{ return connect_timer.isValid(); }
 
 		void Start();
+#if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
+		void SuspendRigSettings();
+		void ResumeRigSettings();
+#endif
 		void Stop();
 		void GoToBed();
 	Q_INVOKABLE bool RequestIDR();

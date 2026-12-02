@@ -108,6 +108,13 @@ Item {
         function onVisibilityChanged() { view.updateSeparateMenuGeometry() }
     }
 
+    Timer {
+        id: rigSettingsTimer
+        interval: 320
+        repeat: false
+        onTriggered: if(Chiaki.session && Chiaki.session.connected) Chiaki.openRigSettings()
+    }
+
     QtObject {
         id: menuController
         property bool closing: false
@@ -725,7 +732,7 @@ Item {
                     if(Chiaki.window.videoPreset == ChiakiWindow.VideoPreset.Custom)
                         placeboSettingsButton;
                     else
-                        displaySettingsButton;
+                        rigSettingsButton.visible ? rigSettingsButton : displaySettingsButton;
                 }
                 Keys.onReturnPressed: {
                     menuController.close();
@@ -742,11 +749,27 @@ Item {
                 checkable: false
                 onClicked: root.openPlaceboSettings()
                 KeyNavigation.left: displaySettingsButton
+                KeyNavigation.right: rigSettingsButton.visible ? rigSettingsButton : placeboSettingsButton
                 visible: Chiaki.window.videoPreset == ChiakiWindow.VideoPreset.Custom
                 Keys.onReturnPressed: {
                     menuController.close();
                     clicked();
                 }
+                Keys.onEscapePressed: menuController.close()
+            }
+            ToolButton {
+                id: rigSettingsButton
+                text: "Rig (F8)"
+                padding: 10
+                visible: Qt.platform.os === "windows"
+                enabled: Chiaki.session && Chiaki.session.connected
+                icon.source: "qrc:/icons/settings-20px.svg"
+                onClicked: {
+                    menuController.close();
+                    rigSettingsTimer.restart();
+                }
+                KeyNavigation.left: placeboSettingsButton.visible ? placeboSettingsButton : displaySettingsButton
+                Keys.onReturnPressed: clicked()
                 Keys.onEscapePressed: menuController.close()
             }
             }
@@ -899,6 +922,10 @@ Item {
         onPlaceboSettingsRequested: {
             menuController.close();
             root.openPlaceboSettings();
+        }
+        onRigSettingsRequested: {
+            menuController.close();
+            rigSettingsTimer.restart();
         }
         onMainViewRequested: root.showMainView()
         onCloseAnimationFinished: {

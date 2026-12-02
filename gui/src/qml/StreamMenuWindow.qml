@@ -15,6 +15,7 @@ Window {
     signal closeRequested()
     signal displaySettingsRequested()
     signal placeboSettingsRequested()
+    signal rigSettingsRequested()
     signal mainViewRequested()
     signal closeAnimationFinished()
 
@@ -322,7 +323,7 @@ Window {
                 icon.source: "qrc:/icons/settings-20px.svg"
                 onClicked: streamMenuWindow.displaySettingsRequested()
                 KeyNavigation.left: customButton
-                KeyNavigation.right: Chiaki.window.videoPreset == ChiakiWindow.VideoPreset.Custom ? placeboSettingsButton : displaySettingsButton
+                KeyNavigation.right: Chiaki.window.videoPreset == ChiakiWindow.VideoPreset.Custom ? placeboSettingsButton : (rigSettingsButton.visible ? rigSettingsButton : displaySettingsButton)
                 Keys.onReturnPressed: clicked()
                 Keys.onEscapePressed: streamMenuWindow.closeRequested()
             }
@@ -336,6 +337,19 @@ Window {
                 visible: Chiaki.window.videoPreset == ChiakiWindow.VideoPreset.Custom
                 onClicked: streamMenuWindow.placeboSettingsRequested()
                 KeyNavigation.left: displaySettingsButton
+                KeyNavigation.right: rigSettingsButton.visible ? rigSettingsButton : placeboSettingsButton
+                Keys.onReturnPressed: clicked()
+                Keys.onEscapePressed: streamMenuWindow.closeRequested()
+            }
+            ToolButton {
+                id: rigSettingsButton
+                text: "Rig (F8)"
+                padding: 10
+                visible: Qt.platform.os === "windows"
+                enabled: Chiaki.session && Chiaki.session.connected
+                icon.source: "qrc:/icons/settings-20px.svg"
+                onClicked: streamMenuWindow.rigSettingsRequested()
+                KeyNavigation.left: placeboSettingsButton.visible ? placeboSettingsButton : displaySettingsButton
                 Keys.onReturnPressed: clicked()
                 Keys.onEscapePressed: streamMenuWindow.closeRequested()
             }

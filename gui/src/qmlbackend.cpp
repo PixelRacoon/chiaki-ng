@@ -32,6 +32,7 @@
 #include <QDesktopServices>
 #include <QtConcurrent>
 #include <QTimer>
+#include <QPointer>
 
 extern "C" {
 #include <chiaki/time.h>
@@ -1651,6 +1652,33 @@ void QmlBackend::connectToHost(int index, QString nickname)
         else
             createSession(info);
     }
+}
+
+void QmlBackend::openRigSettings()
+{
+#if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
+    if(rig_settings_open || (session && !session->IsConnected()))
+        return;
+    rig_settings_open=true;
+    QPointer<QmlBackend> self(this);
+    QPointer<QmlMainWindow> host(window);
+    QPointer<StreamSession> current(session);
+    const bool inStream=bool(current);
+    if(inStream) {
+        current->SuspendRigSettings();
+        if(host)host->grabInput();
+    }
+    RigInput::Configure(inStream,host.data());
+    // The console can disconnect while a modal dialog runs its event loop.
+    // Never access an expired session or reload a replacement session.
+    if(!self)return;
+    if(current && self->session==current.data())current->ResumeRigSettings();
+    if(inStream && host) {
+        host->releaseInput();
+        if(self->session==current.data() && current)host->requestActivate();
+    }
+    self->rig_settings_open=false;
+#endif
 }
 
 void QmlBackend::stopSession(bool sleep)
