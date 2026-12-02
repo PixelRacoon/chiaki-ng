@@ -70,14 +70,15 @@ int main(int argc,char **argv)
     QElapsedTimer last,ui,testClock;
     QTimer testTimer;testTimer.setTimerType(Qt::PreciseTimer);testTimer.setInterval(10);
     QUdpSocket testSender;int testSample=0;
-    quint64 packets=0;
+    quint64 packets=0,audioBytes=0;
+    bool streamTest=false;
     QElapsedTimer ackClock;
     double peak=0;
     std::array<double,2> xprev{},yprev{};
     auto clear=[&]{
         if(audio)SDL_ClearQueuedAudio(audio);
         if(resampler)SDL_AudioStreamClear(resampler);
-        xprev={};yprev={};last.invalidate();peak=0;
+        xprev={};yprev={};last.invalidate();peak=0;streamTest=false;
     };
     auto closeAudio=[&]{
         testTimer.stop();test->setEnabled(false);clear();
@@ -102,7 +103,7 @@ int main(int argc,char **argv)
         if(got.freq!=48000 || got.format!=AUDIO_S16LSB || got.channels!=2){
             closeAudio();status->setText("Unexpected output format. Select a 48 kHz stereo virtual device.");return;
         }
-        packets=0;clear();ui.start();SDL_PauseAudioDevice(audio,0);
+        packets=audioBytes=0;clear();ui.start();SDL_PauseAudioDevice(audio,0);
         settings.setValue("device",name);settings.setValue("gain",gain->value());settings.sync();
         devices->setEnabled(false);start->setEnabled(false);stop->setEnabled(true);test->setEnabled(true);
         status->setText("Audio device open. Waiting for Chiaki haptics on UDP 30790.");
@@ -137,15 +138,21 @@ int main(int argc,char **argv)
             QHostAddress from;quint16 port=0;
             const auto n=socket.readDatagram(packet.data(),packet.size(),&from,&port);
             if(n!=expected || n<4 || n>484 || (n-4)%4 || from!=QHostAddress::LocalHost)continue;
-            const bool synthetic=!std::memcmp(packet.data(),"CTT1",4);
-            if(synthetic && (!testTimer.isActive() || port!=testSender.localPort()))continue;
+            const bool localTest=!std::memcmp(packet.data(),"CTT1",4);
+            const bool remoteTest=!std::memcmp(packet.data(),"CTF2",4);
+            const bool synthetic=localTest || remoteTest;
+            if(localTest && (!testTimer.isActive() || port!=testSender.localPort()))continue;
             if(!synthetic && std::memcmp(packet.data(),"CTF1",4))continue;
-            if(!synthetic && testTimer.isActive() && n>4){testTimer.stop();test->setEnabled(bool(audio));clear();}
-            if(!synthetic && (!ackClock.isValid() || ackClock.elapsed()>=250)){QByteArray ack("CTA1",4);ack.append(char(audio?1:0));socket.writeDatagram(ack,from,port);ackClock.restart();}
+            if(!localTest && testTimer.isActive() && n>4){testTimer.stop();test->setEnabled(bool(audio));clear();}
+            if(!localTest && (!ackClock.isValid() || ackClock.elapsed()>=250)){
+                QByteArray ack("CTA1",4);ack.append(char(audio?1:0));
+                for(int i=0;i<8;++i)ack.append(char((audioBytes>>(8*i))&255));
+                socket.writeDatagram(ack,from,port);ackClock.restart();
+            }
             if(!audio || !resampler)continue;
             if(n==4){clear();continue;}
             if(SDL_GetQueuedAudioSize(audio)>48000u*4u*60u/1000u)clear();
-            if(!synthetic)++packets;last.restart();
+            if(!synthetic)++packets;last.restart();streamTest=remoteTest;
             // DC blocker (20 Hz) and an explicit low source-amplitude ceiling.
             // Keep both channels intact; TF4ALL owns the audio-to-wheel DSP.
             std::array<int16_t,240> samples{};
@@ -171,13 +178,14 @@ int main(int argc,char **argv)
                 if(SDL_QueueAudio(audio,converted.data(),Uint32(got))<0){
                     const auto e=QString::fromUtf8(SDL_GetError());closeAudio();status->setText("Audio queue failed: "+e);break;
                 }
+                audioBytes+=quint64(got);
                 if(SDL_GetQueuedAudioSize(audio)>48000u*4u*80u/1000u){clear();break;}
             }
         }
         if(audio && ui.elapsed()>=250){
-            const auto state=testTimer.isActive()?"Synthetic 80 Hz audio test":last.isValid()?"Receiving PS5 haptic PCM":"Waiting / output silent";
-            status->setText(QString("%1 | packets: %2 | peak: %3% | queued: %4 ms")
-                .arg(state).arg(packets).arg(100*peak,0,'f',1).arg(SDL_GetQueuedAudioSize(audio)/192));
+            const auto state=(testTimer.isActive() || streamTest)?"Synthetic 80 Hz audio test":last.isValid()?"Receiving PS5 haptic PCM":"Waiting / output silent";
+            status->setText(QString("%1 | live packets: %2 | peak: %3% | queued: %4 ms | audio submitted total: %5 KB")
+                .arg(state).arg(packets).arg(100*peak,0,'f',1).arg(SDL_GetQueuedAudioSize(audio)/192).arg(audioBytes/1024));
             peak=0;ui.restart();
         }
     });

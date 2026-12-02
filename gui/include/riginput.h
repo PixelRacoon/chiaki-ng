@@ -34,6 +34,7 @@ public:
     QString UpdateFeedback(RigHapticSignal &signal, bool active);
     void StopFeedback();
     QString FeedbackDiagnostics() const;
+    QString ToggleFeedbackTest();
     QString MotionDiagnostics() const;
     QString ToggleMotion(bool startOnly=false);
     QString InputStatus() const;
@@ -80,7 +81,9 @@ private:
     unsigned motionReadyMask=0,motionUsedMask=0;
     bool inputEnabled=false,tfEnabled=false,tfSending=false;
     QUdpSocket tfSocket;
-    QElapsedTimer tfLast,tfAck;
+    QElapsedTimer tfLast,tfAck,tfTest;
+    int tfTestSamples=0;
+    quint64 tfAudioBytes=0,tfTestPackets=0;
     quint64 tfPackets=0;
     bool tfAudioOpen=false;
     QString inputStatus;

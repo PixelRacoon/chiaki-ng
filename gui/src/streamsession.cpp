@@ -1047,7 +1047,13 @@ void StreamSession::HandleKeyboardEvent(QKeyEvent *event)
 {
 #if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
 	if(event->key()==Qt::Key_F10) {
-        if(event->type()==QEvent::KeyPress && !event->isAutoRepeat())emit RigDiagnosticsToggled();
+        if(event->type()==QEvent::KeyPress && !event->isAutoRepeat()){
+            if(event->modifiers().testFlag(Qt::ControlModifier)){
+                if(rig_input && connected && !input_block && QGuiApplication::applicationState()==Qt::ApplicationActive)
+                    emit RigStatusMessage(rig_input->ToggleFeedbackTest());
+                else emit RigStatusMessage("TRUEFORCE test requires a focused connected stream");
+            } else emit RigDiagnosticsToggled();
+        }
         return;
     }
 	if(event->key()==Qt::Key_F9) {

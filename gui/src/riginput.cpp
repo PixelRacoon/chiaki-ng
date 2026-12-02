@@ -495,11 +495,19 @@ bool RigInput::TrueforceBridgeEnabled(){
 QString RigInput::MotionDiagnostics() const {return motion?motion->Diagnostics():QString("Motion unavailable");}
 QString RigInput::FeedbackDiagnostics() const {
     if(!tfEnabled)return "TRUEFORCE bridge disabled";
-    return QString("TRUEFORCE UDP: %1 packets | helper: %2").arg(tfPackets).arg(tfAck.isValid() && tfAck.elapsed()<1000?(tfAudioOpen?"receiving / audio open":"receiving / audio stopped"):"no recent reply");
+    return QString("TRUEFORCE UDP: %1 live packets | %2 test packets | helper: %3 | audio queued total %4 KB%5")
+        .arg(tfPackets).arg(tfTestPackets).arg(tfAck.isValid() && tfAck.elapsed()<1000?(tfAudioOpen?"receiving / audio open":"receiving / audio stopped"):"no recent reply").arg(tfAudioBytes/1024)
+        .arg(tfTest.isValid()?" | TEST ACTIVE":"");
+}
+QString RigInput::ToggleFeedbackTest(){
+    if(!tfEnabled)return "Enable TRUEFORCE audio bridge first";
+    if(tfTest.isValid()){StopFeedback();return "TRUEFORCE test stopped";}
+    StopFeedback();tfTestSamples=0;tfTestPackets=0;tfTest.start();
+    return "TRUEFORCE: 2-second synthetic 80 Hz test (not PS5 data)";
 }
 void RigInput::StopFeedback(){
     if(tfSending)tfSocket.writeDatagram(QByteArray("CTF1",4),QHostAddress::LocalHost,30790);
-    tfSending=false;tfLast.invalidate();
+    tfSending=false;tfLast.invalidate();tfTest.invalidate();
 }
 QString RigInput::UpdateFeedback(RigHapticSignal &signal,bool active)
 {
@@ -512,9 +520,26 @@ QString RigInput::UpdateFeedback(RigHapticSignal &signal,bool active)
     while(tfSocket.hasPendingDatagrams()){
         char ack[16];QHostAddress from;quint16 port=0;
         const auto n=tfSocket.readDatagram(ack,sizeof(ack),&from,&port);
-        if(n==5 && from==QHostAddress::LocalHost && port==30790 && QByteArray(ack,4)=="CTA1"){
+        if((n==5 || n==13) && from==QHostAddress::LocalHost && port==30790 && QByteArray(ack,4)=="CTA1"){
             tfAudioOpen=ack[4]==1;tfAck.restart();
+            if(n==13){tfAudioBytes=0;for(int i=0;i<8;++i)tfAudioBytes|=quint64(quint8(ack[5+i]))<<(8*i);}
         }
+    }
+    if(tfTest.isValid()){
+        if(tfTest.elapsed()>=2000){StopFeedback();return "TRUEFORCE stream test finished";}
+        const int target=int(tfTest.elapsed()*3);
+        const int count=std::clamp(target-tfTestSamples,0,120);
+        if(count>0){
+            QByteArray packet("CTF2",4);
+            for(int i=0;i<count;++i){
+                const int16_t v=int16_t(std::lround(12000*std::sin(2*3.141592653589793*80*(target-count+i)/3000.0)));
+                for(int ch=0;ch<2;++ch){packet.append(char(quint16(v)&255));packet.append(char(quint16(v)>>8));}
+            }
+            tfTestSamples=target;
+            if(tfSocket.writeDatagram(packet,QHostAddress::LocalHost,30790)!=packet.size()){StopFeedback();return "TRUEFORCE test UDP error";}
+            tfSending=true;tfLast.restart();++tfTestPackets;
+        }
+        return "TRUEFORCE synthetic stream test";
     }
     if(!pcm.empty()){
         QByteArray packet("CTF1",4);
