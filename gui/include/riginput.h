@@ -31,7 +31,7 @@ public:
     void Merge(ChiakiControllerState &state) const;
     QString UpdateFeedback(const RigHapticSignal::Reading &reading, bool active);
     void StopFeedback();
-    QString ToggleMotion();
+    QString ToggleMotion(bool startOnly=false);
     QString InputStatus() const;
     QString UpdateMotion(bool active,RigHapticSignal &signal);
     void StopMotion();
@@ -73,7 +73,8 @@ private:
     std::unique_ptr<NativeRigContext> native;
     QElapsedTimer scan;
     std::unique_ptr<RigMotion> motion;
-    bool motionAxesReady=false;
+    unsigned motionReadyMask=0,motionUsedMask=0;
+    bool inputEnabled=false;
     QString inputStatus;
     double motionSteer=0,motionGas=0,motionBrake=0;
     int steering = 0, throttle = 0, brake = 0;

@@ -200,6 +200,7 @@ class StreamSession : public QObject
 		QTimer *rig_timer = nullptr;
 		bool rig_settings_suspended = false;
 		void ReloadRigInput();
+		void ToggleRigMotion(bool startOnly);
 		RigHapticSignal rig_haptics;
 		QString rig_feedback_status;
 		QString rig_motion_status;
@@ -358,6 +359,7 @@ class StreamSession : public QObject
 		void Stop();
 		void GoToBed();
 	Q_INVOKABLE bool RequestIDR();
+	Q_INVOKABLE void StartRigMotion();
 		void ToggleMute();
 		void SetLoginPIN(const QString &pin);
 		void GoHome();

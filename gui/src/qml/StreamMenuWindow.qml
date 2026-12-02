@@ -16,6 +16,7 @@ Window {
     signal displaySettingsRequested()
     signal placeboSettingsRequested()
     signal rigSettingsRequested()
+    signal rigMotionRequested()
     signal mainViewRequested()
     signal closeAnimationFinished()
 
@@ -350,6 +351,18 @@ Window {
                 icon.source: "qrc:/icons/settings-20px.svg"
                 onClicked: streamMenuWindow.rigSettingsRequested()
                 KeyNavigation.left: placeboSettingsButton.visible ? placeboSettingsButton : displaySettingsButton
+                KeyNavigation.right: rigMotionButton
+                Keys.onReturnPressed: clicked()
+                Keys.onEscapePressed: streamMenuWindow.closeRequested()
+            }
+            ToolButton {
+                id: rigMotionButton
+                text: "Start Motion"
+                padding: 10
+                visible: rigSettingsButton.visible
+                enabled: rigSettingsButton.enabled
+                onClicked: streamMenuWindow.rigMotionRequested()
+                KeyNavigation.left: rigSettingsButton
                 Keys.onReturnPressed: clicked()
                 Keys.onEscapePressed: streamMenuWindow.closeRequested()
             }

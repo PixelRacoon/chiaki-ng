@@ -3,6 +3,9 @@
 #include <streamsession.h>
 #include <settings.h>
 #include <controllermanager.h>
+#if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
+#include "rigmotion.h"
+#endif
 
 #include <chiaki/base64.h>
 #include <chiaki/streamconnection.h>
@@ -722,7 +725,7 @@ void StreamSession::ReloadRigInput()
     rig_input.reset();
     rig_feedback_status.clear();rig_motion_status.clear();
     rig_haptics.Clear();
-    if(!RigInput::Enabled() || rig_settings_suspended)return;
+    if((!RigInput::Enabled() && !RigMotion::Enabled()) || rig_settings_suspended)return;
     rig_input=std::make_unique<RigInput>();
     if(!rig_timer) {
         rig_timer=new QTimer(this);
@@ -743,6 +746,17 @@ void StreamSession::ReloadRigInput()
         });
     }
     rig_timer->start(8);
+}
+void StreamSession::ToggleRigMotion(bool startOnly)
+{
+    const bool active=connected && !input_block && !rig_settings_suspended &&
+        QGuiApplication::applicationState()==Qt::ApplicationActive;
+    if(active && rig_input){if(rig_input->Poll(true))SendFeedbackState();}
+    const QString msg=!rig_input?"Motion disabled - enable Allow motion in F8 settings":
+        !connected?"PS5 not connected":
+        !active?"Close the overlay and focus the stream before arming motion":rig_input->ToggleMotion(startOnly);
+    CHIAKI_LOGI(log.GetChiakiLog(),"%s",qPrintable(msg));
+    emit RigStatusMessage(msg);
 }
 void StreamSession::SuspendRigSettings()
 {
@@ -1009,16 +1023,18 @@ void StreamSession::HandleMouseMoveEvent(QMouseEvent *event, qreal width, qreal 
 	SendFeedbackState();
 }
 
+void StreamSession::StartRigMotion()
+{
+#if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
+    ToggleRigMotion(true);
+#endif
+}
 void StreamSession::HandleKeyboardEvent(QKeyEvent *event)
 {
 #if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
 	if(event->key()==Qt::Key_F9) {
 		if(event->type()==QEvent::KeyPress && !event->isAutoRepeat()) {
-            QString msg=!rig_input?"Rig disabled - open F8 settings":
-                !connected?"PS5 not connected":
-                input_block?"Close the overlay before arming motion":rig_input->ToggleMotion();
-            CHIAKI_LOGI(log.GetChiakiLog(), "%s", qPrintable(msg));
-            emit RigStatusMessage(msg);
+            ToggleRigMotion(false);
         }
 		return;
 	}

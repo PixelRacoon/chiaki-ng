@@ -144,6 +144,25 @@ Item {
         onTriggered: if(Chiaki.session && Chiaki.session.connected) Chiaki.openRigSettings()
     }
 
+    Timer {
+        id: rigMotionTimer
+        interval: 100
+        repeat: true
+        property int tries: 0
+        function queueStart() { tries = 0; restart(); }
+        onTriggered: {
+            if (!Chiaki.session || !Chiaki.session.connected) { stop(); return; }
+            if (!menuController.open && !menuController.closing && Qt.application.state === Qt.ApplicationActive) {
+                stop();
+                Chiaki.session.StartRigMotion();
+            } else if (++tries >= 30) {
+                stop();
+                rigNoticeText.text = "Motion start cancelled: return focus to stream and press F9";
+                rigNoticeTimer.restart();
+            }
+        }
+    }
+
     QtObject {
         id: menuController
         property bool closing: false
@@ -798,6 +817,18 @@ Item {
                     rigSettingsTimer.restart();
                 }
                 KeyNavigation.left: placeboSettingsButton.visible ? placeboSettingsButton : displaySettingsButton
+                KeyNavigation.right: rigMotionButton
+                Keys.onReturnPressed: clicked()
+                Keys.onEscapePressed: menuController.close()
+            }
+            ToolButton {
+                id: rigMotionButton
+                text: "Start Motion"
+                padding: 10
+                visible: rigSettingsButton.visible
+                enabled: rigSettingsButton.enabled
+                onClicked: { menuController.close(); rigMotionTimer.queueStart(); }
+                KeyNavigation.left: rigSettingsButton
                 Keys.onReturnPressed: clicked()
                 Keys.onEscapePressed: menuController.close()
             }
@@ -956,6 +987,7 @@ Item {
             menuController.close();
             rigSettingsTimer.restart();
         }
+        onRigMotionRequested: { menuController.close(); rigMotionTimer.queueStart(); }
         onMainViewRequested: root.showMainView()
         onCloseAnimationFinished: {
             if (view.hostWindow)

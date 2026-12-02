@@ -165,6 +165,7 @@ void RigMotion::RegisterProfile(){
     proc->start();
 #endif
 }
+bool RigMotion::Enabled(){QSettings s("Chiaki","ChiakiRig");return s.value(key("enabled"),false).toBool();}
 RigMotion::RigMotion():config(loadConfig()){
     QSettings s("Chiaki","ChiakiRig");
     enabled=s.value(key("enabled"),false).toBool();logging=s.value(key("log"),true).toBool();
@@ -201,6 +202,8 @@ bool RigMotion::Toggle(){
         QDir().mkpath(root);csv.setFileName(QDir(root).filePath("RigMotion_LastRun.csv"));
         if(csv.open(QIODevice::WriteOnly|QIODevice::Truncate))csv.write("seconds,steer,gas,brake,pitch_deg,roll_deg,road_ms2,impact_ms2,heave_ms2,throttle_seconds,peak_hz,band_rms,band_share,total_rms\n");
     }
+    Send({},true); // Same neutral active packet as the independent UDP test.
+    if(!wasSending){const auto error=status;Stop();status=error;return false;}
     return true;
 }
 void RigMotion::Stop(){
@@ -210,7 +213,7 @@ void RigMotion::Stop(){
     status=enabled?"Motion disarmed - F9 to arm":"Motion disabled";
 }
 QString RigMotion::Tick(bool active,double steer,double gas,double brake,RigHapticSignal &signal){
-    if(!active){if(armed||wasSending){Stop();status="Motion disarmed: focus, connection or required axis lost. Press F9 to re-arm.";}return status;}
+    if(!active){if(armed||wasSending){Stop();status="Motion disarmed: focus or connection lost. Press F9 to re-arm.";}return status;}
     if(!armed)return status;
     // Target 62.5 Hz with the existing 8 ms rig timer; spectrum remains 25 Hz.
     if(tick.isValid() && tick.elapsed()<16)return status;
@@ -265,7 +268,7 @@ void RigMotion::Configure(QWidget *parent){
     });
     auto *info=new QLabel;info->setWordWrap(true);outer->addWidget(info);
     auto update=[&]{
-        info->setText(setupStatus+"\nIn SimHub select Chiaki Rig Motion (PS5). Restart SimHub once if needed. Local UDP 30789. F9 arms only with valid neutral-calibrated steering and both pedals. Clicking another app disarms motion. Use the neutral UDP test below to diagnose reception independently.");
+        info->setText(setupStatus+"\nIn SimHub select Chiaki Rig Motion (PS5). Restart SimHub once if needed. Local UDP 30789. F9 or Start Motion in the stream menu arms transmission. Unassigned axes stay neutral; configured axes must first reach neutral. Clicking another app disarms motion. Use the neutral UDP test below to diagnose reception independently.");
         retry->setEnabled(!setupProcess);
     };
     QTimer setupPoll;QObject::connect(&setupPoll,&QTimer::timeout,&dlg,update);setupPoll.start(500);update();

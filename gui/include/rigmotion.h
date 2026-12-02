@@ -15,6 +15,7 @@ public:
     static void Configure(QWidget *parent);
     static bool SelfTest();
     static void RegisterProfile();
+    static bool Enabled();
     bool Toggle();
     bool IsArmed() const {return armed;}
     QString Status() const {return status;}

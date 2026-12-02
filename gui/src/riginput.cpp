@@ -276,6 +276,7 @@ RigInput::RigInput(bool preview) : bindings(Load()), motion(std::make_unique<Rig
 {
     if(preview || std::any_of(bindings.begin(),bindings.end(),[](const Binding &b){return b.device.startsWith("CLASSIC:");}))
         native=std::make_unique<NativeRigContext>();
+    inputEnabled=Enabled();
     Refresh(true);Sample();
 }
 RigInput::~RigInput()
@@ -431,20 +432,21 @@ bool RigInput::Poll(bool active)
     Sample();
     int steer=0, gas=0, stop=0;
     uint32_t pressed=0;
-    motionAxesReady=active;
+    motionReadyMask=0;
     QStringList issues;
     motionSteer=motionGas=motionBrake=0;
     for(int i=0;i<BindingCount;++i) {
         const auto &b=bindings[i];
         auto *joy=active?Find(b.device):nullptr;
-        if(!joy || b.channel<0) { if(i<3){motionAxesReady=false;issues<<QString::fromLatin1(names[i])+(b.device.isEmpty()?": unassigned":": offline/ambiguous");}armed[i]=false; continue; }
+        if(!joy || b.channel<0) { if(i<3 && !b.device.isEmpty())issues<<QString::fromLatin1(names[i])+": offline/ambiguous";armed[i]=false; continue; }
         if(i<AxisCount) {
-            if(b.channel>=joy->Axes() || !AxisValid(b,i)) {if(i<3){motionAxesReady=false;issues<<QString::fromLatin1(names[i])+": invalid assignment";}armed[i]=false;continue;}
+            if(b.channel>=joy->Axes() || !AxisValid(b,i)) {if(i<3)issues<<QString::fromLatin1(names[i])+": invalid assignment";armed[i]=false;continue;}
             const auto v=AxisValue(b,i,joy->Axis(b.channel));
             if(!armed[i]) {
                 if(std::abs(RawAxisValue(b,i,joy->Axis(b.channel)))<=0.05 && std::abs(v)<=0.05) armed[i]=true;
-                else {if(i<3){motionAxesReady=false;issues<<QString::fromLatin1(names[i])+": release/center first";}continue;}
+                else {if(i<3)issues<<QString::fromLatin1(names[i])+": release/center first";continue;}
             }
+            if(i<3)motionReadyMask|=1u<<i;
             const double physical=RawAxisValue(b,i,joy->Axis(b.channel));
             if(i==0)motionSteer=physical;
             if(i==1)motionGas=physical;
@@ -460,7 +462,7 @@ bool RigInput::Poll(bool active)
             if(down) pressed|=masks[i-AxisCount];
         }
     }
-    inputStatus=!active?"Rig input paused":issues.isEmpty()?"Wheel and pedals ready":issues.join(" | ");
+    inputStatus=!active?"Rig input paused":issues.isEmpty()?QString("Motion axes ready: %1/3").arg(int(bool(motionReadyMask&1))+int(bool(motionReadyMask&2))+int(bool(motionReadyMask&4))):issues.join(" | ");
     const bool changed=steering!=steer || throttle!=gas || brake!=stop || buttons!=pressed;
     steering=steer; throttle=gas; brake=stop; buttons=pressed;
     return changed;
@@ -476,7 +478,7 @@ void RigInput::MergeAxes(ChiakiControllerState &state,int steering,int throttle,
 }
 void RigInput::Merge(ChiakiControllerState &state) const
 {
-    MergeAxes(state,steering,throttle,brake,buttons);
+    if(inputEnabled)MergeAxes(state,steering,throttle,brake,buttons);
 }
 QString RigInput::InputStatus() const {return inputStatus;}
 // Wheel motor output deliberately disabled: SDL periodic/rumble effects can
@@ -486,13 +488,26 @@ QString RigInput::UpdateFeedback(const RigHapticSignal::Reading &,bool)
 {
     return "Wheel motor output disabled (TRUEFORCE backend not implemented)";
 }
-QString RigInput::ToggleMotion(){
+QString RigInput::ToggleMotion(bool startOnly){
     if(!motion)return "Motion unavailable";
-    if(motion->IsArmed() || motionAxesReady) {motion->Toggle();return motion->Status();}
-    return "Motion not armed: "+inputStatus;
+    if(startOnly && motion->IsArmed())return motion->Status();
+    if(motion->IsArmed()){StopMotion();return motion->Status();}
+    motion->Toggle();
+    motionUsedMask=motion->IsArmed()?motionReadyMask:0;
+    return motion->Status()+(motion->IsArmed()?" | "+inputStatus:QString());
 }
-void RigInput::StopMotion(){if(motion)motion->Stop();}
-QString RigInput::UpdateMotion(bool active,RigHapticSignal &signal){return motion?motion->Tick(active && motionAxesReady,motionSteer,motionGas,motionBrake,signal):QString();}
+void RigInput::StopMotion(){if(motion)motion->Stop();motionUsedMask=0;}
+QString RigInput::UpdateMotion(bool active,RigHapticSignal &signal){
+    if(!motion)return {};
+    if(active && motion->IsArmed() && (motionUsedMask & ~motionReadyMask)){
+        motion->Stop();motionUsedMask=0;
+        return "Motion disarmed: previously ready axis lost | "+inputStatus;
+    }
+    if(active && motion->IsArmed())motionUsedMask|=motionReadyMask;
+    const auto status=motion->Tick(active,motionSteer,motionGas,motionBrake,signal);
+    if(!motion->IsArmed())motionUsedMask=0;
+    return status;
+}
 void RigInput::Configure(bool inStream,QWindow *parent)
 {
     ControllerManager::GetInstance();
