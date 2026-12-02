@@ -212,7 +212,7 @@ bool RigMotion::Toggle(){
     if(logging){
         const QString root=QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
         QDir().mkpath(root);csv.setFileName(QDir(root).filePath("RigMotion_LastRun.csv"));
-        if(csv.open(QIODevice::WriteOnly|QIODevice::Truncate))csv.write("seconds,steer,gas,brake,pitch_deg,roll_deg,road_ms2,impact_ms2,heave_ms2,throttle_seconds,peak_hz,band_rms,band_share,total_rms,pcm_packets,rumble_events,classic_level,haptic_source,used_level\n");
+        if(csv.open(QIODevice::WriteOnly|QIODevice::Truncate))csv.write("seconds,steer_deg,gas,brake,pitch_deg,roll_deg,road_ms2,impact_ms2,heave_ms2,throttle_seconds,peak_hz,band_rms,band_share,total_rms,pcm_packets,rumble_events,classic_level,haptic_source,used_level\n");
     }
     Send({},true); // Same neutral active packet as the independent UDP test.
     if(!wasSending){const auto error=status;Stop();status=error;return false;}

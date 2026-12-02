@@ -46,3 +46,6 @@ Steering roll saturates at the separately configurable physical angle from cente
 
 ## 1.5.8 live haptic diagnostics
 F10 toggles live PCM packet count, RMS, peak, dominant frequency and classic rumble events. The helper sends a loopback acknowledgement showing whether its audio device is open; this does not prove TF4ALL or physical wheel reception. Motion and all-frequency diagnostics do not depend on TRUEFORCE. Update both executables together. No wheel torque calls.
+
+## 1.5.9 TRUEFORCE audio helper test
+Separate input gain (1–20x, default 4x) before the existing hard source amplitude ceiling (0–10%, default 5%). A deliberately initiated, one-second synthetic 80 Hz audio test verifies the virtual audio/TF4ALL downstream path independently from PS5 data; test stops on live PCM, stop or dialog close, and does not increment live packet counts. No direct wheel torque commands. CSV steering column now explicitly indicates physical degrees. Hardware output is unverified.
