@@ -14,7 +14,6 @@
 class QWindow;
 struct NativeRigDevice;
 struct NativeRigContext;
-struct RigWheelFeedback;
 class RigMotion;
 
 class RigInput
@@ -73,13 +72,10 @@ private:
     QMap<QString, Device> devices;
     std::unique_ptr<NativeRigContext> native;
     QElapsedTimer scan;
-    std::unique_ptr<RigWheelFeedback> feedback;
     std::unique_ptr<RigMotion> motion;
     bool motionAxesReady=false;
     QString inputStatus;
     double motionSteer=0,motionGas=0,motionBrake=0;
-    bool feedbackEnabled=false;
-    int feedbackLimit=3, feedbackBoost=4;
     int steering = 0, throttle = 0, brake = 0;
     uint32_t buttons = 0;
 };

@@ -732,7 +732,12 @@ void StreamSession::ReloadRigInput()
             const bool active=!input_block && QGuiApplication::applicationState()==Qt::ApplicationActive;
             if(rig_input->Poll(active))SendFeedbackState();
             const QString motionStatus=rig_input->UpdateMotion(active && connected,rig_haptics);
-            if(motionStatus!=rig_motion_status) {rig_motion_status=motionStatus;CHIAKI_LOGI(log.GetChiakiLog(),"%s",qPrintable(motionStatus));}
+            if(motionStatus!=rig_motion_status) {
+                rig_motion_status=motionStatus;
+                CHIAKI_LOGI(log.GetChiakiLog(),"%s",qPrintable(motionStatus));
+                if(motionStatus.startsWith("Motion disarmed:") || motionStatus.startsWith("Motion UDP send failed") || motionStatus.startsWith("Motion UDP transmitting"))
+                    emit RigStatusMessage(motionStatus);
+            }
             const QString status=rig_input->UpdateFeedback(rig_haptics.Read(),active && connected);
             if(status!=rig_feedback_status) {rig_feedback_status=status;CHIAKI_LOGI(log.GetChiakiLog(),"%s",qPrintable(status));}
         });

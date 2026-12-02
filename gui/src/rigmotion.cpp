@@ -177,24 +177,24 @@ QByteArray RigMotion::Packet(const RigMotionValues &v,bool running){
     QByteArray data;QDataStream d(&data,QIODevice::WriteOnly);
     d.setByteOrder(QDataStream::LittleEndian);d.setFloatingPointPrecision(QDataStream::DoublePrecision);
     d<<contract.game<<contract.signature<<contract.major<<contract.minor<<emitter<<quint8(0)<<++counter<<quint8(running)<<quint8(!running)<<session
-     <<quint8(0)<<quint8(running)<<quint8(0)<<quint8(0)<<double(clock.elapsed()/1000.0)<<quint32(0);
+     <<quint8(0)<<quint8(running)<<quint8(0)<<quint8(0)<<double(elapsed.elapsed()/1000.0)<<quint32(0);
     d.setFloatingPointPrecision(QDataStream::SinglePrecision);
     d<<float(v.pitch)<<float(v.roll)<<float(v.heave);
     return data;
 }
 void RigMotion::Send(const RigMotionValues &v,bool running){
-    if(!contract.fields)return;
+    if(!contract.fields){status="Motion UDP: missing profile contract";return;}
     const auto data=Packet(v,running);
-    if(data.size()!=67)return;
+    if(data.size()!=67){status="Motion UDP: unexpected packet length";return;}
     if(socket.writeDatagram(data,QHostAddress::LocalHost,contract.port)!=data.size())status="Motion UDP send failed: "+socket.errorString();
-    else if(running && !wasSending){wasSending=true;status=QString("Motion UDP transmitting to 127.0.0.1:%1 (receiver not confirmed)").arg(contract.port);}
+    else if(running){wasSending=true;status=QString("Motion UDP transmitting to 127.0.0.1:%1 (receiver not confirmed)").arg(contract.port);}
 }
 bool RigMotion::Toggle(){
     if(armed){Stop();return false;}
     if(!enabled){status="Motion disabled in settings";return false;}
     contract=ReadContract(ProfilePath());
     if(!contract.fields || !RegisterLink(contract.path)){status="Chiaki Motion profile not ready: "+setupStatus;return false;}
-    core.Reset();tick.invalidate();spectralTick.invalidate();lastBand={};elapsed.restart();session=QRandomGenerator::global()->generate64();counter=0;
+    core.Reset();tick.invalidate();spectralTick.invalidate();lastBand={};elapsed.restart();session=QRandomGenerator::global()->generate64();
     armed=true;status=QString("Motion armed: localhost:%1 (%2 fields). Select Chiaki Rig Motion in SimHub.").arg(contract.port).arg(contract.fields);
     if(logging){
         const QString root=QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
@@ -210,7 +210,7 @@ void RigMotion::Stop(){
     status=enabled?"Motion disarmed - F9 to arm":"Motion disabled";
 }
 QString RigMotion::Tick(bool active,double steer,double gas,double brake,RigHapticSignal &signal){
-    if(!active){if(armed||wasSending)Stop();return status;}
+    if(!active){if(armed||wasSending){Stop();status="Motion disarmed: focus, connection or required axis lost. Press F9 to re-arm.";}return status;}
     if(!armed)return status;
     // Target 62.5 Hz with the existing 8 ms rig timer; spectrum remains 25 Hz.
     if(tick.isValid() && tick.elapsed()<16)return status;
@@ -234,12 +234,12 @@ bool RigMotion::SelfTest(){
     RigMotion m;m.contract={1,2,1,0,profilePort,3,{}};
     RigMotionValues v;v.pitch=2;v.roll=-3;v.heave=0.5;
     auto b=m.Packet(v,true);
-    if(b.size()!=67 || b[0]!=1 || b[4]!=2 || b[29]!=1)return false;
+    if(b.size()!=67 || b[0]!=1 || b[4]!=2 || b[29]!=1 || b[30]!=0 || b[40]!=1)return false;
     QDataStream d(b.mid(55));d.setByteOrder(QDataStream::LittleEndian);d.setFloatingPointPrecision(QDataStream::SinglePrecision);
     float pitch=0,roll=0,heave=0;d>>pitch>>roll>>heave;
     if(pitch!=2 || roll!=-3 || heave!=0.5f)return false;
     auto stopped=m.Packet({},false);
-    if(stopped.size()!=67 || stopped[29]!=0 || stopped[30]!=1)return false;
+    if(stopped.size()!=67 || stopped[29]!=0 || stopped[30]!=1 || stopped[40]!=0)return false;
     QUdpSocket receiver;
     if(!receiver.bind(QHostAddress::LocalHost,quint16(0)))return false;
     m.contract.port=receiver.localPort();m.Send(v,true);
@@ -265,10 +265,51 @@ void RigMotion::Configure(QWidget *parent){
     });
     auto *info=new QLabel;info->setWordWrap(true);outer->addWidget(info);
     auto update=[&]{
-        info->setText(setupStatus+"\nIn SimHub select Chiaki Rig Motion (PS5). Restart SimHub once if the new game is not listed. Local UDP port 30789. F9 shows arming errors in the stream.");
+        info->setText(setupStatus+"\nIn SimHub select Chiaki Rig Motion (PS5). Restart SimHub once if needed. Local UDP 30789. F9 arms only with valid neutral-calibrated steering and both pedals. Clicking another app disarms motion. Use the neutral UDP test below to diagnose reception independently.");
         retry->setEnabled(!setupProcess);
     };
     QTimer setupPoll;QObject::connect(&setupPoll,&QTimer::timeout,&dlg,update);setupPoll.start(500);update();
+    // Explicit, bounded transport test, separate from the live motion session.
+    // It sends only zero motion, never reads axes or the haptic signal, and
+    // remains active while the user switches focus to the SimHub receiver.
+    RigMotion probe;
+    QTimer probeTimer;
+    probeTimer.setTimerType(Qt::PreciseTimer);
+    probeTimer.setInterval(16);
+    QElapsedTimer probeTime;
+    auto *probeButton=new QPushButton("Test neutral UDP (30 seconds)");
+    auto *probeStatus=new QLabel("No test running. Disable actuators before testing.");
+    probeStatus->setWordWrap(true);
+    outer->addWidget(probeButton);
+    outer->addWidget(probeStatus);
+    auto stopProbe=[&]{
+        probeTimer.stop();probe.Stop();
+        probeButton->setText("Test neutral UDP (30 seconds)");
+    };
+    QObject::connect(&probeTimer,&QTimer::timeout,&dlg,[&]{
+        if(probeTime.elapsed()>=30000){
+            const auto sent=probe.counter;
+            stopProbe();
+            probeStatus->setText(QString("Test finished (%1 packet attempts). Check SimHub receiver; local sends do not confirm reception.").arg(sent));
+            return;
+        }
+        probe.Send({},true);
+        probeStatus->setText(QString("%1 | packets attempted: %2 | %3 s left | signature %4 / %5")
+            .arg(probe.status).arg(probe.counter).arg((30000-probeTime.elapsed()+999)/1000)
+            .arg(probe.contract.game,8,16,QLatin1Char('0')).arg(probe.contract.signature,8,16,QLatin1Char('0')));
+    });
+    QObject::connect(probeButton,&QPushButton::clicked,&dlg,[&]{
+        if(probeTimer.isActive()){stopProbe();probeStatus->setText("Neutral UDP test stopped.");return;}
+        if(QMessageBox::question(&dlg,"Neutral UDP test","Turn OFF the physical motion actuators first. Stop any other Chiaki motion sender. The test sends zero motion as an active session for 30 seconds; you can switch to SimHub. Continue?")!=QMessageBox::Yes)return;
+        probe.contract=ReadContract(ProfilePath());
+        if(!probe.contract.fields || !RegisterLink(probe.contract.path)){
+            probeStatus->setText("Profile not ready: "+setupStatus);return;
+        }
+        probe.session=QRandomGenerator::global()->generate64();
+        probe.elapsed.restart();probeTime.start();
+        probeButton->setText("Stop neutral UDP test");
+        probe.Send({},true);probeTimer.start();
+    });
     auto *scroll=new QScrollArea;scroll->setWidgetResizable(true);outer->addWidget(scroll,1);
     auto *body=new QWidget;scroll->setWidget(body);auto *form=new QFormLayout(body);
     auto *road=new QCheckBox("Enable random road heave");road->setChecked(c.randomRoad);form->addRow(road);
@@ -288,7 +329,9 @@ void RigMotion::Configure(QWidget *parent){
         if(c.highHz<c.lowHz){QMessageBox::warning(&dlg,"Frequency band","Upper frequency must be at least the lower frequency.");return;}
         dlg.accept();
     });
-    if(dlg.exec()==QDialog::Accepted){
+    const int result=dlg.exec();
+    stopProbe();
+    if(result==QDialog::Accepted){
         s.setValue(key("enabled"),enable->isChecked());
         s.remove(key("profile"));
         s.setValue(key("road"),road->isChecked());s.setValue(key("rumble"),rumble->isChecked());s.setValue(key("log"),log->isChecked());
