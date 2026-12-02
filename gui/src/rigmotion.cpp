@@ -341,6 +341,7 @@ void RigMotion::Configure(QWidget *parent){
     auto *continuous=new QCheckBox("Continuous haptic heave (otherwise isolated impacts)");continuous->setChecked(c.continuousRumble);form->addRow(continuous);
     auto *all=new QCheckBox("All haptic frequencies (diagnostic / amplitude mode)");all->setChecked(c.allFrequencies);form->addRow(all);
     auto *fallback=new QCheckBox("Also use classic PS5 rumble events (amplitude only)");fallback->setChecked(c.classicRumble);form->addRow(fallback);
+    auto *hint=new QLabel("F10 in the stream shows live PCM, classic rumble and TRUEFORCE helper diagnostics. For initial diagnosis enable all frequencies and use a low threshold, then narrow the Hz band.");hint->setWordWrap(true);form->addRow(hint);
     for(const auto &item:settings){
         auto *spin=new QDoubleSpinBox;const bool percent=item.member==&RigMotionConfig::threshold;const double factor=percent?100:1;
         spin->setDecimals(2);spin->setRange(item.lo*factor,item.hi*factor);spin->setSingleStep(item.step*factor);spin->setValue(c.*item.member*factor);

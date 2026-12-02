@@ -7732,7 +7732,7 @@ bool QmlMainWindow::event(QEvent *event)
         break;
     case QEvent::KeyPress:
 #if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
-        if(session && !grab_input && static_cast<QKeyEvent*>(event)->key()==Qt::Key_F9) {
+        if(session && !grab_input && (static_cast<QKeyEvent*>(event)->key()==Qt::Key_F9 || static_cast<QKeyEvent*>(event)->key()==Qt::Key_F10)) {
             session->HandleKeyboardEvent(static_cast<QKeyEvent*>(event));
             return true;
         }
@@ -7741,7 +7741,7 @@ bool QmlMainWindow::event(QEvent *event)
             return true;
     case QEvent::KeyRelease:
 #if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
-        if(session && !grab_input && static_cast<QKeyEvent*>(event)->key()==Qt::Key_F9)return true;
+        if(session && !grab_input && (static_cast<QKeyEvent*>(event)->key()==Qt::Key_F9 || static_cast<QKeyEvent*>(event)->key()==Qt::Key_F10))return true;
         if(session && !grab_input && static_cast<QKeyEvent*>(event)->key()==Qt::Key_F8) {
             auto *key=static_cast<QKeyEvent*>(event);
             if(event->type()==QEvent::KeyPress && !key->isAutoRepeat() && backend)

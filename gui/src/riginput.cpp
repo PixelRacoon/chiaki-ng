@@ -492,6 +492,10 @@ bool RigInput::TrueforceBridgeEnabled(){
     QSettings s("Chiaki","ChiakiRig");
     return s.value("RigTrueforceBridgeV1/enabled",false).toBool();
 }
+QString RigInput::FeedbackDiagnostics() const {
+    if(!tfEnabled)return "TRUEFORCE bridge disabled";
+    return QString("TRUEFORCE UDP: %1 packets | helper: %2").arg(tfPackets).arg(tfAck.isValid() && tfAck.elapsed()<1000?(tfAudioOpen?"receiving / audio open":"receiving / audio stopped"):"no recent reply");
+}
 void RigInput::StopFeedback(){
     if(tfSending)tfSocket.writeDatagram(QByteArray("CTF1",4),QHostAddress::LocalHost,30790);
     tfSending=false;tfLast.invalidate();
@@ -504,13 +508,20 @@ QString RigInput::UpdateFeedback(RigHapticSignal &signal,bool active)
         StopFeedback();
         return tfEnabled?"TRUEFORCE bridge paused":"TRUEFORCE bridge disabled";
     }
+    while(tfSocket.hasPendingDatagrams()){
+        char ack[16];QHostAddress from;quint16 port=0;
+        const auto n=tfSocket.readDatagram(ack,sizeof(ack),&from,&port);
+        if(n==5 && from==QHostAddress::LocalHost && port==30790 && QByteArray(ack,4)=="CTA1"){
+            tfAudioOpen=ack[4]==1;tfAck.restart();
+        }
+    }
     if(!pcm.empty()){
         QByteArray packet("CTF1",4);
         packet.append(reinterpret_cast<const char*>(pcm.data()),qsizetype(pcm.size()));
         if(tfSocket.writeDatagram(packet,QHostAddress::LocalHost,30790)!=packet.size()){
             StopFeedback();return "TRUEFORCE bridge UDP error: "+tfSocket.errorString();
         }
-        tfSending=true;tfLast.restart();
+        tfSending=true;tfLast.restart();++tfPackets;
     }
     if(tfSending && tfLast.isValid() && tfLast.elapsed()>80)StopFeedback();
     return tfSending?"TRUEFORCE bridge sending PS5 PCM to localhost:30790 (helper receipt not confirmed)":

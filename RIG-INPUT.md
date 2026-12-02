@@ -43,3 +43,6 @@ This is an experimental integration, not a native Logitech SDK or verified RS50 
 
 ## 1.5.7 motion cueing
 Steering roll saturates at the separately configurable physical angle from center (default +/-90 degrees; uses the calibrated wheel range in Curve). Gas/brake pitch use optional independent washout to center while held (default gas 1200 ms, brake 2400 ms to approximately 95% baseline decay), pedal saturation and pitch smoothing. Random road smoothing is independent of haptic heave. Continuous mode converts the actual vibration envelope to a bounded 1–5 Hz actuator cue; isolated pulse mode remains available. Frequency band or all-frequency amplitude modes; classic rumble amplitude fallback is captured before controller output filtering and has no frequency metadata. Existing saved settings are preserved. CSV adds raw source columns (0 none, 1 PCM, 2 classic). No change to UDP 30789 profile or wheel torque. Hardware testing required.
+
+## 1.5.8 live haptic diagnostics
+F10 toggles live PCM packet count, RMS, peak, dominant frequency and classic rumble events. The helper sends a loopback acknowledgement showing whether its audio device is open; this does not prove TF4ALL or physical wheel reception. Motion and all-frequency diagnostics do not depend on TRUEFORCE. Update both executables together. No wheel torque calls.

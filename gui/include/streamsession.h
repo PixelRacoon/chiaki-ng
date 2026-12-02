@@ -360,6 +360,7 @@ class StreamSession : public QObject
 		void GoToBed();
 	Q_INVOKABLE bool RequestIDR();
 	Q_INVOKABLE void StartRigMotion();
+	Q_INVOKABLE QString RigHapticDiagnostics();
 		void ToggleMute();
 		void SetLoginPIN(const QString &pin);
 		void GoHome();
@@ -414,6 +415,7 @@ class StreamSession : public QObject
 		void AveragePacketLossChanged();
 		void FramesLostChanged();
 		void RigStatusMessage(const QString &message);
+		void RigDiagnosticsToggled();
 		void MutedChanged();
 		void CantDisplayChanged(bool cant_display);
 		void FecFailure();

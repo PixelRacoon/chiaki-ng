@@ -51,8 +51,34 @@ Item {
         }
         Timer { id: rigNoticeTimer; interval: 4500 }
     }
+    Rectangle {
+        id: rigDiagnostics
+        z: 1001
+        visible: false
+        anchors.left: parent.left
+        anchors.top: parent.top
+        anchors.margins: 16
+        width: Math.min(parent.width-32, diagnosticsText.implicitWidth+24)
+        height: diagnosticsText.implicitHeight+20
+        color: "#dd202020"
+        radius: 8
+        Label {
+            id: diagnosticsText
+            anchors.centerIn: parent
+            color: "white"
+            text: ""
+        }
+        Timer {
+            interval: 250
+            repeat: true
+            running: rigDiagnostics.visible && !!Chiaki.session
+            triggeredOnStart: true
+            onTriggered: diagnosticsText.text = Chiaki.session ? Chiaki.session.RigHapticDiagnostics() : ""
+        }
+    }
     Connections {
         target: Chiaki.session
+        function onRigDiagnosticsToggled() { rigDiagnostics.visible = !rigDiagnostics.visible; }
         function onRigStatusMessage(message) {
             rigNoticeText.text = message;
             rigNoticeTimer.restart();

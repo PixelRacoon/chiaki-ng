@@ -33,6 +33,7 @@ public:
     void Merge(ChiakiControllerState &state) const;
     QString UpdateFeedback(RigHapticSignal &signal, bool active);
     void StopFeedback();
+    QString FeedbackDiagnostics() const;
     QString ToggleMotion(bool startOnly=false);
     QString InputStatus() const;
     QString UpdateMotion(bool active,RigHapticSignal &signal);
@@ -78,7 +79,9 @@ private:
     unsigned motionReadyMask=0,motionUsedMask=0;
     bool inputEnabled=false,tfEnabled=false,tfSending=false;
     QUdpSocket tfSocket;
-    QElapsedTimer tfLast;
+    QElapsedTimer tfLast,tfAck;
+    quint64 tfPackets=0;
+    bool tfAudioOpen=false;
     QString inputStatus;
     double motionSteer=0,motionGas=0,motionBrake=0;
     int steering = 0, throttle = 0, brake = 0;

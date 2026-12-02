@@ -1029,9 +1029,27 @@ void StreamSession::StartRigMotion()
     ToggleRigMotion(true);
 #endif
 }
+QString StreamSession::RigHapticDiagnostics()
+{
+#if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
+    const auto raw=rig_haptics.Snapshot();
+    const auto band=rig_haptics.AnalyzeBand(25,1000);
+    return QString("PS5 PCM packets: %1 | RMS %2% | peak %3% | %4 Hz\nClassic rumble events: %5 | L %6 / R %7 | active %8\n%9")
+        .arg(raw.pcmPackets).arg(raw.pcmRms*100,0,'f',2).arg(raw.peakPcm*100,0,'f',1)
+        .arg(band.fresh?QString::number(band.peakHz,'f',0):QString("-"))
+        .arg(raw.rumbleEvents).arg(int(raw.left)).arg(int(raw.right)).arg(raw.rumbleFresh?"yes":"no")
+        .arg(rig_input?rig_input->FeedbackDiagnostics():QString("Rig sender inactive"));
+#else
+    return {};
+#endif
+}
 void StreamSession::HandleKeyboardEvent(QKeyEvent *event)
 {
 #if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
+	if(event->key()==Qt::Key_F10) {
+        if(event->type()==QEvent::KeyPress && !event->isAutoRepeat())emit RigDiagnosticsToggled();
+        return;
+    }
 	if(event->key()==Qt::Key_F9) {
 		if(event->type()==QEvent::KeyPress && !event->isAutoRepeat()) {
             ToggleRigMotion(false);

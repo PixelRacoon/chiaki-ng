@@ -66,6 +66,7 @@ int main(int argc,char **argv)
     SDL_AudioStream *resampler=nullptr;
     QElapsedTimer last,ui;
     quint64 packets=0;
+    QElapsedTimer ackClock;
     double peak=0;
     std::array<double,2> xprev{},yprev{};
     auto clear=[&]{
@@ -113,8 +114,11 @@ int main(int argc,char **argv)
         while(socket.hasPendingDatagrams() && handled++<128){
             std::array<char,484> packet{};
             const qint64 expected=socket.pendingDatagramSize();
-            const auto n=socket.readDatagram(packet.data(),packet.size());
-            if(!audio || !resampler || n!=expected || n<4 || n>484 || (n-4)%4 || std::memcmp(packet.data(),"CTF1",4))continue;
+            QHostAddress from;quint16 port=0;
+            const auto n=socket.readDatagram(packet.data(),packet.size(),&from,&port);
+            if(n!=expected || n<4 || n>484 || (n-4)%4 || std::memcmp(packet.data(),"CTF1",4) || from!=QHostAddress::LocalHost)continue;
+            if(!ackClock.isValid() || ackClock.elapsed()>=250){QByteArray ack("CTA1",4);ack.append(char(audio?1:0));socket.writeDatagram(ack,from,port);ackClock.restart();}
+            if(!audio || !resampler)continue;
             if(n==4){clear();continue;}
             if(SDL_GetQueuedAudioSize(audio)>48000u*4u*60u/1000u)clear();
             ++packets;last.restart();
