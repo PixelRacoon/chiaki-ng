@@ -453,7 +453,7 @@ bool RigInput::Poll(bool active)
             }
             if(i<3)motionReadyMask|=1u<<i;
             const double physical=RawAxisValue(b,i,joy->Axis(b.channel));
-            if(i==0)motionSteer=physical;
+            if(i==0)motionSteer=physical*b.wheelRange/2.0;
             if(i==1)motionGas=physical;
             if(i==2)motionBrake=physical;
             if(i==0) steer=static_cast<int>(std::lround(v*32767));

@@ -38,6 +38,7 @@ public:
             for(int ch=0;ch<2;++ch) {
                 unsigned v=unsigned(data[i+ch*2])|(unsigned(data[i+ch*2+1])<<8);
                 samples[ch][cursor]=v>=32768?int(v)-65536:int(v);
+                peakPcm=(std::max)(peakPcm,std::abs(samples[ch][cursor]/32768.0));
             }
             cursor=(cursor+1)%Capacity;
             count=(std::min)(Capacity,count+1);
@@ -48,6 +49,35 @@ public:
         if(Clock::now()-last>std::chrono::milliseconds(80))pendingBytes=0;
         std::vector<uint8_t> out(pending.begin(),pending.begin()+pendingBytes);
         pendingBytes=0;
+        return out;
+    }
+    struct RawStatus {
+        uint64_t pcmPackets=0,rumbleEvents=0;
+        bool pcmFresh=false,rumbleFresh=false;
+        double pcmRms=0,rumbleLevel=0,peakPcm=0,peakRumble=0;
+        uint8_t left=0,right=0;
+    };
+    void PushRumble(uint8_t l,uint8_t r) {
+        std::lock_guard<std::mutex> lock(mutex);
+        rumbleLeft=l;rumbleRight=r;rumbleLast=Clock::now();++rumbleEvents;
+        peakRumble=(std::max)(peakRumble,(std::max)(l,r)/255.0);
+    }
+    RawStatus Snapshot() {
+        std::lock_guard<std::mutex> lock(mutex);
+        RawStatus out;out.pcmPackets=frames;out.rumbleEvents=rumbleEvents;
+        const auto now=Clock::now();
+        out.pcmFresh=count && now-last<=std::chrono::milliseconds(100);
+        out.rumbleFresh=rumbleEvents && now-rumbleLast<=std::chrono::milliseconds(500);
+        out.left=rumbleLeft;out.right=rumbleRight;
+        if(out.rumbleFresh)out.rumbleLevel=(std::max)(rumbleLeft,rumbleRight)/255.0;
+        if(out.pcmFresh){
+            for(int ch=0;ch<2;++ch){
+                double sum=0,squares=0;
+                for(size_t i=0;i<count;++i){double x=samples[ch][(cursor+Capacity-count+i)%Capacity]/32768.0;sum+=x;squares+=x*x;}
+                out.pcmRms=(std::max)(out.pcmRms,std::sqrt((std::max)(0.0,squares/count-(sum/count)*(sum/count))));
+            }
+        }
+        out.peakPcm=peakPcm;out.peakRumble=peakRumble;
         return out;
     }
     Reading Read() {
@@ -97,7 +127,7 @@ public:
         size_t n=0;
         {
             std::lock_guard<std::mutex> lock(mutex);
-            if(count<Capacity || Clock::now()-last>std::chrono::milliseconds(80))return {};
+            if(count<60 || Clock::now()-last>std::chrono::milliseconds(100))return {};
             n=count;
             for(int c=0;c<2;++c)for(size_t i=0;i<n;++i)x[c][i]=samples[c][(cursor+Capacity-n+i)%Capacity]/32768.0;
         }
@@ -135,7 +165,8 @@ public:
     }
     void Clear() {
         std::lock_guard<std::mutex> lock(mutex);
-        cursor=count=pendingBytes=0;last=Clock::time_point{};
+        cursor=count=pendingBytes=0;last=rumbleLast=Clock::time_point{};
+        rumbleLeft=rumbleRight=0;peakPcm=peakRumble=0;frames=rumbleEvents=0;
     }
     static double Strength(const Reading &r,int limit,int boost) {
         if(!r.fresh)return 0;
@@ -163,6 +194,8 @@ public:
         const auto band=signal.AnalyzeBand(25,75);
         const auto outside=signal.AnalyzeBand(200,350);
         if(!band.fresh || band.peakHz!=50 || band.fraction<0.8 || outside.fraction>0.05)return false;
+        signal.PushRumble(64,128);const auto raw=signal.Snapshot();
+        if(!raw.rumbleFresh || raw.rumbleEvents!=1 || raw.rumbleLevel<0.49 || raw.pcmPackets!=1)return false;
         signal.Clear();
         return Strength(signal.Read(),10,20)==0 && !signal.AnalyzeBand(25,75).fresh;
     }
@@ -173,6 +206,8 @@ private:
     std::array<uint8_t,480> pending{};
     size_t pendingBytes=0;
     size_t cursor=0,count=0;
-    uint64_t frames=0;
-    Clock::time_point last{};
+    uint64_t frames=0,rumbleEvents=0;
+    uint8_t rumbleLeft=0,rumbleRight=0;
+    double peakPcm=0,peakRumble=0;
+    Clock::time_point last{},rumbleLast{};
 };

@@ -2529,6 +2529,9 @@ void StreamSession::Event(ChiakiEvent *event)
 			emit NicknameReceived(event->server_nickname);
 			break;
 		case CHIAKI_EVENT_RUMBLE: {
+#if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
+            rig_haptics.PushRumble(event->rumble.left,event->rumble.right);
+#endif
 			if(ps5_rumble_intensity < 0)
 				return;
 			uint8_t left = event->rumble.left;

@@ -39,6 +39,11 @@ const Setting settings[]={
     {"gasPitch","Gas pitch (deg)",&RigMotionConfig::gasPitch,-5,5,0.1},
     {"brakePitch","Brake pitch (deg)",&RigMotionConfig::brakePitch,-5,5,0.1},
     {"steerRoll","Steering roll (deg)",&RigMotionConfig::steerRoll,-5,5,0.1},
+    {"steerFullDegrees","Full roll at wheel angle (+/- deg)",&RigMotionConfig::steerFullDegrees,5,1080,5},
+    {"gasFullPercent","Full gas cue at pedal (%)",&RigMotionConfig::gasFullPercent,5,100,5},
+    {"brakeFullPercent","Full brake cue at pedal (%)",&RigMotionConfig::brakeFullPercent,5,100,5},
+    {"gasReturnMs","Gas return to center (~95%, ms)",&RigMotionConfig::gasReturnMs,150,10000,100},
+    {"brakeReturnMs","Brake return to center (~95%, ms)",&RigMotionConfig::brakeReturnMs,150,10000,100},
     {"pitchSmooth","Pitch smoothing (ms)",&RigMotionConfig::pitchSmooth,20,1500,10},
     {"rollSmooth","Roll smoothing (ms)",&RigMotionConfig::rollSmooth,20,1500,10},
     {"delay","Throttle time before road feel (s)",&RigMotionConfig::delay,0,60,0.5},
@@ -52,7 +57,10 @@ const Setting settings[]={
     {"impactMax","Haptic heave max (m/s2)",&RigMotionConfig::impactMax,0,1.5,0.05},
     {"cooldown","Impact cooldown (ms)",&RigMotionConfig::cooldown,150,3000,25},
     {"impactMs","Impact duration (ms)",&RigMotionConfig::impactMs,80,600,10},
-    {"heaveSmooth","Heave smoothing (ms)",&RigMotionConfig::heaveSmooth,20,1000,10},
+    {"heaveSmooth","Random road smoothing (ms)",&RigMotionConfig::heaveSmooth,20,1000,10},
+    {"impactSmooth","Haptic heave smoothing (ms)",&RigMotionConfig::impactSmooth,5,200,5},
+    {"heaveGain","Haptic signal gain (x)",&RigMotionConfig::heaveGain,1,50,1},
+    {"rumbleHz","Continuous actuator vibration (Hz)",&RigMotionConfig::rumbleHz,1,5,0.5},
     {"heaveLimit","Combined heave hard limit (m/s2)",&RigMotionConfig::heaveLimit,0,2,0.05}
 };
 QString key(const char *s){return "RigMotionV1/"+QString::fromLatin1(s);}
@@ -64,6 +72,10 @@ RigMotionConfig loadConfig(){
     }
     c.randomRoad=s.value(key("road"),false).toBool();
     c.rumbleTrigger=s.value(key("rumble"),false).toBool();
+    c.pedalWashout=s.value(key("pedalWashout"),true).toBool();
+    c.allFrequencies=s.value(key("allFrequencies"),false).toBool();
+    c.classicRumble=s.value(key("classicRumble"),true).toBool();
+    c.continuousRumble=s.value(key("continuousRumble"),true).toBool();
     if(c.highHz<c.lowHz)c.highHz=c.lowHz;
     return c;
 }
@@ -200,7 +212,7 @@ bool RigMotion::Toggle(){
     if(logging){
         const QString root=QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
         QDir().mkpath(root);csv.setFileName(QDir(root).filePath("RigMotion_LastRun.csv"));
-        if(csv.open(QIODevice::WriteOnly|QIODevice::Truncate))csv.write("seconds,steer,gas,brake,pitch_deg,roll_deg,road_ms2,impact_ms2,heave_ms2,throttle_seconds,peak_hz,band_rms,band_share,total_rms\n");
+        if(csv.open(QIODevice::WriteOnly|QIODevice::Truncate))csv.write("seconds,steer,gas,brake,pitch_deg,roll_deg,road_ms2,impact_ms2,heave_ms2,throttle_seconds,peak_hz,band_rms,band_share,total_rms,pcm_packets,rumble_events,classic_level,haptic_source,used_level\n");
     }
     Send({},true); // Same neutral active packet as the independent UDP test.
     if(!wasSending){const auto error=status;Stop();status=error;return false;}
@@ -224,10 +236,18 @@ QString RigMotion::Tick(bool active,double steer,double gas,double brake,RigHapt
         lastBand=signal.AnalyzeBand(config.lowHz,config.highHz);spectralTick.restart();
     }
     const auto band=lastBand;
-    auto v=core.Step(config,steer,gas,brake,band.fresh,band.rms,band.fraction,dt);
+    const auto raw=signal.Snapshot();
+    double level=config.allFrequencies?raw.pcmRms:band.rms;
+    double share=config.allFrequencies?1.0:band.fraction;
+    bool fresh=config.allFrequencies?raw.pcmFresh:band.fresh;
+    // Classical rumble has amplitude only, not a frequency spectrum.
+    const bool useClassic=config.classicRumble && raw.rumbleFresh && raw.rumbleLevel>0 &&
+        (!fresh || level<config.threshold || share*100<config.bandShare);
+    if(useClassic){level=raw.rumbleLevel;share=1;fresh=true;}
+    auto v=core.Step(config,steer,gas,brake,fresh,level,share,dt);
     Send(v,true);
     if(csv.isOpen()) {
-        const double values[]={elapsed.elapsed()/1000.0,steer,gas,brake,v.pitch,v.roll,v.road,v.impact,v.heave,v.drive,band.peakHz,band.rms,band.fraction,band.totalRms};
+        const double values[]={elapsed.elapsed()/1000.0,steer,gas,brake,v.pitch,v.roll,v.road,v.impact,v.heave,v.drive,band.peakHz,band.rms,band.fraction,band.totalRms,double(raw.pcmPackets),double(raw.rumbleEvents),raw.rumbleLevel,useClassic?2.0:(fresh?1.0:0.0),level};
         QByteArray line;for(double n:values){if(!line.isEmpty())line+=',';line+=QByteArray::number(n,'f',5);}line+='\n';csv.write(line);
     }
     return status;
@@ -316,7 +336,11 @@ void RigMotion::Configure(QWidget *parent){
     auto *scroll=new QScrollArea;scroll->setWidgetResizable(true);outer->addWidget(scroll,1);
     auto *body=new QWidget;scroll->setWidget(body);auto *form=new QFormLayout(body);
     auto *road=new QCheckBox("Enable random road heave");road->setChecked(c.randomRoad);form->addRow(road);
-    auto *rumble=new QCheckBox("Enable haptic band impact trigger");rumble->setChecked(c.rumbleTrigger);form->addRow(rumble);
+    auto *rumble=new QCheckBox("Enable PS5 haptic / rumble heave");rumble->setChecked(c.rumbleTrigger);form->addRow(rumble);
+    auto *wash=new QCheckBox("Pedals return to center while held (washout)");wash->setChecked(c.pedalWashout);form->addRow(wash);
+    auto *continuous=new QCheckBox("Continuous haptic heave (otherwise isolated impacts)");continuous->setChecked(c.continuousRumble);form->addRow(continuous);
+    auto *all=new QCheckBox("All haptic frequencies (diagnostic / amplitude mode)");all->setChecked(c.allFrequencies);form->addRow(all);
+    auto *fallback=new QCheckBox("Also use classic PS5 rumble events (amplitude only)");fallback->setChecked(c.classicRumble);form->addRow(fallback);
     for(const auto &item:settings){
         auto *spin=new QDoubleSpinBox;const bool percent=item.member==&RigMotionConfig::threshold;const double factor=percent?100:1;
         spin->setDecimals(2);spin->setRange(item.lo*factor,item.hi*factor);spin->setSingleStep(item.step*factor);spin->setValue(c.*item.member*factor);
@@ -338,6 +362,8 @@ void RigMotion::Configure(QWidget *parent){
         s.setValue(key("enabled"),enable->isChecked());
         s.remove(key("profile"));
         s.setValue(key("road"),road->isChecked());s.setValue(key("rumble"),rumble->isChecked());s.setValue(key("log"),log->isChecked());
+        s.setValue(key("pedalWashout"),wash->isChecked());s.setValue(key("continuousRumble"),continuous->isChecked());
+        s.setValue(key("allFrequencies"),all->isChecked());s.setValue(key("classicRumble"),fallback->isChecked());
         for(const auto &item:settings)s.setValue(key(item.key),c.*item.member);
         s.sync();
     }
