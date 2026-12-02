@@ -20,7 +20,7 @@ class RigMotion;
 class RigInput
 {
 public:
-    RigInput();
+    explicit RigInput(bool preview=false);
     ~RigInput();
     RigInput(const RigInput &) = delete;
     RigInput &operator=(const RigInput &) = delete;
@@ -32,7 +32,8 @@ public:
     void Merge(ChiakiControllerState &state) const;
     QString UpdateFeedback(const RigHapticSignal::Reading &reading, bool active);
     void StopFeedback();
-    void ToggleMotion();
+    QString ToggleMotion();
+    QString InputStatus() const;
     QString UpdateMotion(bool active,RigHapticSignal &signal);
     void StopMotion();
 private:
@@ -58,6 +59,7 @@ private:
     static Bindings Load();
     static void Save(const Bindings &bindings, bool enabled);
     static bool Candidate(int index);
+    static void MergeAxes(ChiakiControllerState &state,int steering,int throttle,int brake,uint32_t buttons);
     static QString DeviceKey(int index);
     void Refresh(bool force = false);
     Device *Find(const QString &key);
@@ -74,6 +76,7 @@ private:
     std::unique_ptr<RigWheelFeedback> feedback;
     std::unique_ptr<RigMotion> motion;
     bool motionAxesReady=false;
+    QString inputStatus;
     double motionSteer=0,motionGas=0,motionBrake=0;
     bool feedbackEnabled=false;
     int feedbackLimit=3, feedbackBoost=4;

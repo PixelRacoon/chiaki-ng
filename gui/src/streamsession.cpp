@@ -1007,8 +1007,14 @@ void StreamSession::HandleMouseMoveEvent(QMouseEvent *event, qreal width, qreal 
 void StreamSession::HandleKeyboardEvent(QKeyEvent *event)
 {
 #if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
-	if(event->key()==Qt::Key_F9 && rig_input) {
-		if(event->type()==QEvent::KeyPress && !event->isAutoRepeat() && connected && !input_block)rig_input->ToggleMotion();
+	if(event->key()==Qt::Key_F9) {
+		if(event->type()==QEvent::KeyPress && !event->isAutoRepeat()) {
+            QString msg=!rig_input?"Rig disabled - open F8 settings":
+                !connected?"PS5 not connected":
+                input_block?"Close the overlay before arming motion":rig_input->ToggleMotion();
+            CHIAKI_LOGI(log.GetChiakiLog(), "%s", qPrintable(msg));
+            emit RigStatusMessage(msg);
+        }
 		return;
 	}
 #endif
@@ -1225,12 +1231,14 @@ void StreamSession::HandleDpadTouchEvent(ChiakiControllerState *state, bool plac
 void StreamSession::UpdateGamepads()
 {
 #if CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER
+	const auto available_controllers = ControllerManager::GetInstance()->GetAvailableControllers();
 	for(auto controller_id : controllers.keys())
 	{
 		auto controller = controllers[controller_id];
-		if(!controller->IsConnected())
+		if(!controller->IsConnected() || !available_controllers.contains(controller_id))
 		{
-			CHIAKI_LOGI(log.GetChiakiLog(), "Controller %d disconnected", controller->GetDeviceID());
+			CHIAKI_LOGI(log.GetChiakiLog(), "Controller %d disconnected or reserved for rig", controller->GetDeviceID());
+			disconnect(controller,nullptr,this,nullptr);
 			controllers.remove(controller_id);
 			if (controller->IsDualSense() || controller->IsDualSenseEdge())
 			{
@@ -1244,7 +1252,6 @@ void StreamSession::UpdateGamepads()
 		}
 	}
 
-	const auto available_controllers = ControllerManager::GetInstance()->GetAvailableControllers();
 	for(auto controller_id : available_controllers)
 	{
 		if(!controllers.contains(controller_id))

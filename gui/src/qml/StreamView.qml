@@ -30,6 +30,35 @@ Item {
     property bool sessionStopDialogActive: false
     property bool sessionPinDialogActive: false
 
+    Rectangle {
+        id: rigNotice
+        z: 1000
+        visible: rigNoticeTimer.running
+        anchors.top: parent.top
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.topMargin: 24
+        width: Math.min(parent.width - 40, rigNoticeText.implicitWidth + 32)
+        height: rigNoticeText.implicitHeight + 20
+        color: "#dd202020"
+        radius: 8
+        Label {
+            id: rigNoticeText
+            anchors.fill: parent
+            anchors.margins: 10
+            horizontalAlignment: Text.AlignHCenter
+            color: "white"
+            wrapMode: Text.Wrap
+        }
+        Timer { id: rigNoticeTimer; interval: 4500 }
+    }
+    Connections {
+        target: Chiaki.session
+        function onRigStatusMessage(message) {
+            rigNoticeText.text = message;
+            rigNoticeTimer.restart();
+        }
+    }
+
     function grabInput(item) {
         Chiaki.window.grabInput();
         restoreFocusItems.push(hostWindow ? hostWindow.activeFocusItem : null);

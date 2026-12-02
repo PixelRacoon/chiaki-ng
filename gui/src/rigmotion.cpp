@@ -90,6 +90,10 @@ RigMotion::Contract RigMotion::ReadContract(const QString &path){
     if(doc.value("UniqueId").toString().compare(profileId,Qt::CaseInsensitive)!=0 ||
        a.size()!=fields.size() || d.value("ProtocolVersion").toInt()!=1)return {};
     for(int i=0;i<a.size();++i){auto o=a[i].toObject();if(o.value("FieldType").toString()!=fields[i]||o.value("TypeName").toString()!="StandardField")return {};}
+    bool detectsChiaki=false;
+    for(const auto &item:doc.value("DetectionProcesses").toArray())
+        if(item.toObject().value("ProcessName").toString().compare("chiaki",Qt::CaseInsensitive)==0)detectsChiaki=true;
+    if(!detectsChiaki)return {};
     double game=doc.value("GameSignature").toDouble(),sig=doc.value("TelemetrySignature").toDouble();
     int port=doc.value("DefaultUDPPort").toInt(),maj=d.value("LayoutMajorVersion").toInt(),min=d.value("LayoutMinorVersion").toInt();
     if(game<=0||game>4294967295.0||sig<=0||sig>4294967295.0||port!=profilePort||maj!=1||min!=0)return {};
@@ -101,7 +105,22 @@ bool RigMotion::RegisterLink(const QString &path) {
     if(local.isEmpty())return false;
     const QString dir=QDir(local).filePath("SimHub/ExternalSims/Registrations");
     if(!QDir().mkpath(dir))return false;
-    return writeAtomic(QDir(dir).filePath(profileId+".shlink"),QDir::toNativeSeparators(QFileInfo(path).absoluteFilePath()).toUtf8());
+    const auto link=QDir::toNativeSeparators(QFileInfo(path).absoluteFilePath()).toUtf8();
+    const QString linkPath=QDir(dir).filePath(profileId+".shlink");
+    QFile old(linkPath);
+    bool linkOk=false;
+    if(old.open(QIODevice::ReadOnly)){linkOk=old.readAll()==link;old.close();}
+    if(!linkOk)linkOk=writeAtomic(linkPath,link);
+    // SimHub's documented Definitions folder also discovers external games
+    // without depending on the link extension supported by a given version.
+    const QString managed=QDir(local).filePath("SimHub/ExternalSims/Definitions/ChiakiRigMotion");
+    if(!QDir().mkpath(managed))return false;
+    QFile src(path);if(!src.open(QIODevice::ReadOnly))return false;
+    const auto definition=src.readAll();
+    const QString copy=QDir(managed).filePath("ChiakiRig.simdef");
+    QFile previous(copy);bool same=false;
+    if(previous.open(QIODevice::ReadOnly)){same=previous.readAll()==definition;previous.close();}
+    return linkOk && (same || writeAtomic(copy,definition));
 }
 void RigMotion::RegisterProfile(){
 #if defined(Q_OS_WIN)
@@ -137,7 +156,7 @@ void RigMotion::RegisterProfile(){
     QObject::connect(proc,&QProcess::finished,proc,[proc,path](int code,QProcess::ExitStatus exit){
         const QString output=QString::fromLocal8Bit(proc->readAll()).trimmed();
         if(exit==QProcess::NormalExit && code==0 && RegisterLink(path))
-            setupStatus="Chiaki Rig Motion (PS5) registered - UDP 30789";
+            setupStatus="Chiaki Rig Motion (PS5) registered - UDP 30789 (restart SimHub if not listed)";
         else setupStatus="SimHub setup failed: "+(output.isEmpty()?QString("exit %1").arg(code):output.left(1200));
         qInfo().noquote()<<setupStatus;
         setupProcess=nullptr;proc->deleteLater();
@@ -168,15 +187,15 @@ void RigMotion::Send(const RigMotionValues &v,bool running){
     const auto data=Packet(v,running);
     if(data.size()!=67)return;
     if(socket.writeDatagram(data,QHostAddress::LocalHost,contract.port)!=data.size())status="Motion UDP send failed: "+socket.errorString();
-    else if(running)wasSending=true;
+    else if(running && !wasSending){wasSending=true;status=QString("Motion UDP transmitting to 127.0.0.1:%1 (receiver not confirmed)").arg(contract.port);}
 }
 bool RigMotion::Toggle(){
     if(armed){Stop();return false;}
     if(!enabled){status="Motion disabled in settings";return false;}
     contract=ReadContract(ProfilePath());
-    if(!contract.fields || !RegisterLink(contract.path)){status="Chiaki Motion profile not ready; open Motion settings to retry setup";return false;}
+    if(!contract.fields || !RegisterLink(contract.path)){status="Chiaki Motion profile not ready: "+setupStatus;return false;}
     core.Reset();tick.invalidate();spectralTick.invalidate();lastBand={};elapsed.restart();session=QRandomGenerator::global()->generate64();counter=0;
-    armed=true;status=QString("Motion armed: localhost:%1 (%2 fields)").arg(contract.port).arg(contract.fields);
+    armed=true;status=QString("Motion armed: localhost:%1 (%2 fields). Select Chiaki Rig Motion in SimHub.").arg(contract.port).arg(contract.fields);
     if(logging){
         const QString root=QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
         QDir().mkpath(root);csv.setFileName(QDir(root).filePath("RigMotion_LastRun.csv"));
@@ -220,7 +239,14 @@ bool RigMotion::SelfTest(){
     float pitch=0,roll=0,heave=0;d>>pitch>>roll>>heave;
     if(pitch!=2 || roll!=-3 || heave!=0.5f)return false;
     auto stopped=m.Packet({},false);
-    return stopped.size()==67 && stopped[29]==0 && stopped[30]==1;
+    if(stopped.size()!=67 || stopped[29]!=0 || stopped[30]!=1)return false;
+    QUdpSocket receiver;
+    if(!receiver.bind(QHostAddress::LocalHost,quint16(0)))return false;
+    m.contract.port=receiver.localPort();m.Send(v,true);
+    if(!receiver.hasPendingDatagrams() && !receiver.waitForReadyRead(2000))return false;
+    QByteArray datagram;datagram.resize(int(receiver.pendingDatagramSize()));
+    if(receiver.readDatagram(datagram.data(),datagram.size())!=67)return false;
+    return datagram.size()==67 && datagram[29]==1;
 }
 void RigMotion::Configure(QWidget *parent){
     QDialog dlg(parent);dlg.setWindowTitle("Rig Motion - SimHub");dlg.resize(720,780);
@@ -239,7 +265,7 @@ void RigMotion::Configure(QWidget *parent){
     });
     auto *info=new QLabel;info->setWordWrap(true);outer->addWidget(info);
     auto update=[&]{
-        info->setText(setupStatus+"\nIn SimHub select Chiaki Rig Motion (PS5). Restart SimHub once if the new game is not listed. Local UDP port 30789.");
+        info->setText(setupStatus+"\nIn SimHub select Chiaki Rig Motion (PS5). Restart SimHub once if the new game is not listed. Local UDP port 30789. F9 shows arming errors in the stream.");
         retry->setEnabled(!setupProcess);
     };
     QTimer setupPoll;QObject::connect(&setupPoll,&QTimer::timeout,&dlg,update);setupPoll.start(500);update();

@@ -411,6 +411,7 @@ class StreamSession : public QObject
 		void MeasuredBitrateChanged();
 		void AveragePacketLossChanged();
 		void FramesLostChanged();
+		void RigStatusMessage(const QString &message);
 		void MutedChanged();
 		void CantDisplayChanged(bool cant_display);
 		void FecFailure();

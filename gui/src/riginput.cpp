@@ -59,6 +59,7 @@ struct ClassicSDL {
     RIG_SDL_FUNCTION(JoystickGetGUIDString);
     RIG_SDL_FUNCTION(JoystickNameForIndex);
     RIG_SDL_FUNCTION(JoystickGetDeviceType);
+    RIG_SDL_FUNCTION(JoystickGetDeviceVendor);
     RIG_SDL_FUNCTION(IsGameController);
     RIG_SDL_FUNCTION(JoystickNumAxes);
     RIG_SDL_FUNCTION(JoystickNumButtons);
@@ -88,7 +89,7 @@ struct ClassicSDL {
         RESOLVE(PumpEvents); RESOLVE(JoystickUpdate); RESOLVE(NumJoysticks); RESOLVE(JoystickOpen);
         RESOLVE(JoystickClose); RESOLVE(JoystickGetAttached); RESOLVE(JoystickGetDeviceInstanceID);
         RESOLVE(JoystickGetDeviceGUID); RESOLVE(JoystickGetGUIDString); RESOLVE(JoystickNameForIndex);
-        RESOLVE(JoystickGetDeviceType); RESOLVE(IsGameController); RESOLVE(JoystickNumAxes);
+        RESOLVE(JoystickGetDeviceType); RESOLVE(JoystickGetDeviceVendor); RESOLVE(IsGameController); RESOLVE(JoystickNumAxes);
         RESOLVE(JoystickNumButtons); RESOLVE(JoystickGetAxis); RESOLVE(JoystickGetButton);
         RESOLVE(GetError); RESOLVE(GetVersion); RESOLVE(JoystickAttachVirtual);
         RESOLVE(JoystickDetachVirtual); RESOLVE(JoystickSetVirtualAxis);
@@ -135,7 +136,7 @@ struct NativeRigContext {
             const char *n=api->JoystickNameForIndex(i);
             const QString name=QString::fromUtf8(n?n:"Unknown");
             const QString lower=name.toLower();
-            if(lower.contains("dualsense")||lower.contains("dualshock")||lower.contains("wireless controller")||
+            if(api->JoystickGetDeviceVendor(i)==0x054c || lower.contains("dualsense")||lower.contains("dualshock")||lower.contains("wireless controller")||
                 lower.contains("xbox")||lower.contains("xinput"))continue;
             if(api->IsGameController(i) && api->JoystickGetDeviceType(i)!=SDL_JOYSTICK_TYPE_WHEEL &&
                !lower.contains("rs50")&&!lower.contains("pedal")&&!lower.contains("moza")&&
@@ -317,6 +318,12 @@ bool RigInput::SelfTest()
     api.JoystickDetachVirtual(idx);
     Binding steering;steering.rest=0;steering.negative=-32768;steering.positive=32767;steering.captures=7;
     Binding pedal;pedal.rest=32767;pedal.positive=-32768;pedal.captures=5;
+    ChiakiControllerState combined;chiaki_controller_state_set_idle(&combined);
+    combined.left_x=30000;combined.r2_state=200;combined.l2_state=180;combined.right_x=3210;combined.buttons=CHIAKI_CONTROLLER_BUTTON_CROSS;
+    MergeAxes(combined,-5000,50,30,CHIAKI_CONTROLLER_BUTTON_R1);
+    if(combined.left_x!=-5000 || combined.r2_state!=50 || combined.l2_state!=30 || combined.right_x!=3210 || !(combined.buttons&CHIAKI_CONTROLLER_BUTTON_CROSS) || !(combined.buttons&CHIAKI_CONTROLLER_BUTTON_R1))return false;
+    MergeAxes(combined,0,0,0,0);
+    if(combined.left_x!=-5000 || combined.r2_state!=50)return false;
     return ok && RigHapticSignal::SelfTest() && RigMotion::SelfTest() && AxisValue(steering,0,-32768)==-1 && AxisValue(steering,0,32767)==1 &&
         AxisValue(pedal,1,32767)==0 && AxisValue(pedal,1,-32768)==1 && [] {
             Binding b; b.deadzone=0; b.gamma=0.5;
@@ -398,13 +405,15 @@ QString RigInput::DeviceKey(int index)
 }
 bool RigInput::Candidate(int index)
 {
-    if(SDL_JoystickGetDeviceType(index) == SDL_JOYSTICK_TYPE_WHEEL || !SDL_IsGameController(index))
-        return true;
     const char *name = SDL_JoystickNameForIndex(index);
     const QString n = QString::fromUtf8(name ? name : "").toLower();
-    return n.contains("rs50") || n.contains("racing wheel") || n.contains("pedal") ||
+    if(SDL_JoystickGetDeviceVendor(index)==0x054c || n.contains("dualsense") || n.contains("dualshock") ||
+       n.contains("wireless controller") || n.contains("xbox") || n.contains("xinput") ||
+       n.contains("gamepad") || n.contains("game pad"))return false;
+    const bool racing=n.contains("rs50") || n.contains("racing wheel") || n.contains("pedal") ||
            n.contains("shifter") || n.contains("handbrake") || n.contains("simagic") ||
            n.contains("moza") || n.contains("fanatec") || n.contains("thrustmaster wheel");
+    return racing || SDL_JoystickGetDeviceType(index)==SDL_JOYSTICK_TYPE_WHEEL || !SDL_IsGameController(index);
 }
 bool RigInput::IsReservedDevice(int index)
 {
@@ -415,8 +424,10 @@ bool RigInput::IsReservedDevice(int index)
         return b.device == key || ((b.device.startsWith("DI:") || b.device.startsWith("CLASSIC:")) && b.device.section('|',1).compare(key.section('|',1),Qt::CaseInsensitive)==0);
     });
 }
-RigInput::RigInput() : bindings(Load()), native(std::make_unique<NativeRigContext>()), feedback(std::make_unique<RigWheelFeedback>()), motion(std::make_unique<RigMotion>())
+RigInput::RigInput(bool preview) : bindings(Load()), feedback(std::make_unique<RigWheelFeedback>()), motion(std::make_unique<RigMotion>())
 {
+    if(preview || std::any_of(bindings.begin(),bindings.end(),[](const Binding &b){return b.device.startsWith("CLASSIC:");}))
+        native=std::make_unique<NativeRigContext>();
     QSettings s("Chiaki","ChiakiRig");
     feedbackEnabled=s.value("RigFeedbackV1/enabled",false).toBool();
     feedbackLimit=std::clamp(s.value("RigFeedbackV1/limit",3).toInt(),0,10);
@@ -434,14 +445,14 @@ void RigInput::Refresh(bool force)
 {
     if(!force && scan.isValid() && scan.elapsed() < 500) return;
     scan.restart();
-    native->Refresh();
+    if(native)native->Refresh();
     for(auto it=devices.begin();it!=devices.end();) {
-        if(it->native && !native->devices.contains(it.key())) {
+        if(it->native && (!native || !native->devices.contains(it.key()))) {
             for(int i=0;i<BindingCount;++i) if(bindings[i].device==it->key) armed[i]=false;
             it=devices.erase(it);
         } else ++it;
     }
-    for(auto it=native->devices.cbegin();it!=native->devices.cend();++it) {
+    if(native)for(auto it=native->devices.cbegin();it!=native->devices.cend();++it) {
         if(!devices.contains(it.key())) devices.insert(it.key(),Device{it.value()->key,it.value()->name+" [Classic SDL2]",nullptr,it.value()});
     }
     if(!(SDL_WasInit(SDL_INIT_JOYSTICK) & SDL_INIT_JOYSTICK)) return;
@@ -467,7 +478,7 @@ void RigInput::Refresh(bool force)
 void RigInput::Sample()
 {
     SDL_JoystickUpdate();
-    native->api->Sample();
+    if(native)native->api->Sample();
 }
 RigInput::Device *RigInput::Find(const QString &key)
 {
@@ -578,17 +589,18 @@ bool RigInput::Poll(bool active)
     int steer=0, gas=0, stop=0;
     uint32_t pressed=0;
     motionAxesReady=active;
+    QStringList issues;
     motionSteer=motionGas=motionBrake=0;
     for(int i=0;i<BindingCount;++i) {
         const auto &b=bindings[i];
         auto *joy=active?Find(b.device):nullptr;
-        if(!joy || b.channel<0) { if(i<3)motionAxesReady=false;armed[i]=false; continue; }
+        if(!joy || b.channel<0) { if(i<3){motionAxesReady=false;issues<<QString::fromLatin1(names[i])+(b.device.isEmpty()?": unassigned":": offline/ambiguous");}armed[i]=false; continue; }
         if(i<AxisCount) {
-            if(b.channel>=joy->Axes() || !AxisValid(b,i)) {if(i<3)motionAxesReady=false;armed[i]=false;continue;}
+            if(b.channel>=joy->Axes() || !AxisValid(b,i)) {if(i<3){motionAxesReady=false;issues<<QString::fromLatin1(names[i])+": invalid assignment";}armed[i]=false;continue;}
             const auto v=AxisValue(b,i,joy->Axis(b.channel));
             if(!armed[i]) {
                 if(std::abs(RawAxisValue(b,i,joy->Axis(b.channel)))<=0.05 && std::abs(v)<=0.05) armed[i]=true;
-                else {if(i<3)motionAxesReady=false;continue;}
+                else {if(i<3){motionAxesReady=false;issues<<QString::fromLatin1(names[i])+": release/center first";}continue;}
             }
             const double physical=RawAxisValue(b,i,joy->Axis(b.channel));
             if(i==0)motionSteer=physical;
@@ -605,17 +617,25 @@ bool RigInput::Poll(bool active)
             if(down) pressed|=masks[i-AxisCount];
         }
     }
+    inputStatus=!active?"Rig input paused":issues.isEmpty()?"Wheel and pedals ready":issues.join(" | ");
     const bool changed=steering!=steer || throttle!=gas || brake!=stop || buttons!=pressed;
     steering=steer; throttle=gas; brake=stop; buttons=pressed;
     return changed;
 }
-void RigInput::Merge(ChiakiControllerState &state) const
+void RigInput::MergeAxes(ChiakiControllerState &state,int steering,int throttle,int brake,uint32_t buttons)
 {
-    if(std::abs(steering)>std::abs((int)state.left_x)) state.left_x=static_cast<int16_t>(steering);
-    state.r2_state=static_cast<uint8_t>(std::max(throttle,(int)state.r2_state));
-    state.l2_state=static_cast<uint8_t>(std::max(brake,(int)state.l2_state));
+    // An actively used rig axis wins even over a stronger pad axis. When
+    // released, the pad retains its native control (including walking).
+    if(steering!=0)state.left_x=static_cast<int16_t>(steering);
+    if(throttle!=0)state.r2_state=static_cast<uint8_t>(throttle);
+    if(brake!=0)state.l2_state=static_cast<uint8_t>(brake);
     state.buttons|=buttons;
 }
+void RigInput::Merge(ChiakiControllerState &state) const
+{
+    MergeAxes(state,steering,throttle,brake,buttons);
+}
+QString RigInput::InputStatus() const {return inputStatus;}
 void RigInput::StopFeedback()
 {
     if(feedback)feedback->Close();
@@ -644,13 +664,17 @@ QString RigInput::UpdateFeedback(const RigHapticSignal::Reading &reading,bool ac
         feedback->retry.restart();
     return feedback->status;
 }
-void RigInput::ToggleMotion(){if(motion && motionAxesReady)motion->Toggle();}
+QString RigInput::ToggleMotion(){
+    if(!motion)return "Motion unavailable";
+    if(motion->IsArmed() || motionAxesReady) {motion->Toggle();return motion->Status();}
+    return "Motion not armed: "+inputStatus;
+}
 void RigInput::StopMotion(){if(motion)motion->Stop();}
 QString RigInput::UpdateMotion(bool active,RigHapticSignal &signal){return motion?motion->Tick(active && motionAxesReady,motionSteer,motionGas,motionBrake,signal):QString();}
 void RigInput::Configure(bool inStream,QWindow *parent)
 {
     ControllerManager::GetInstance();
-    RigInput reader;
+    RigInput reader(true);
     auto values=Load();
     QDialog dlg;
     dlg.setWindowTitle(inStream?"Chiaki Rig - Live stream settings":"Chiaki Rig - Wheel and pedals");
@@ -977,7 +1001,7 @@ void RigInput::Configure(bool inStream,QWindow *parent)
                 if(d.Button(b)) held<<QString::number(b);
             summary<<d.name+" | axes "+axes.join(" ")+" | pressed "+held.join(",");
         }
-        if(!reader.native->api->initialized) summary.prepend("Classic SDL2: "+reader.native->api->error);
+        if(reader.native && !reader.native->api->initialized) summary.prepend("Classic SDL2: "+reader.native->api->error);
         monitor->setText(summary.isEmpty()?"No raw racing devices detected. Check USB connection and PC mode.":summary.join("\n"));
         for(int i=0;i<BindingCount;++i) {
             const auto &b=values[i];

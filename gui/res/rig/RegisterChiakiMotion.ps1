@@ -54,6 +54,9 @@ try {
         $manifest.TelemetryDefinition.Fields.Add($field)
     }
     $manifest.DetectionProcesses.Clear()
+    $detection = [Activator]::CreateInstance($assembly.GetType('SimHub.Plugins.ExternalSims.ExternalSimProcessDetection', $true))
+    $detection.ProcessName = 'chiaki'
+    $manifest.DetectionProcesses.Add($detection)
     $generator = [Activator]::CreateInstance($assembly.GetType('SimHub.Plugins.ExternalSims.CodeGen.CppWin32Generator', $true))
     $generated = $generator.Generate($manifest)
     if (!$generated -or $manifest.PacketLength -ne 67) { throw "Unexpected SimHub generated packet length: $($manifest.PacketLength)" }

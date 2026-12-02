@@ -16,6 +16,8 @@ public:
     static bool SelfTest();
     static void RegisterProfile();
     bool Toggle();
+    bool IsArmed() const {return armed;}
+    QString Status() const {return status;}
     QString Tick(bool active,double steer,double gas,double brake,RigHapticSignal &signal);
     void Stop();
 private:
