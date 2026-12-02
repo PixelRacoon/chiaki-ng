@@ -1,4 +1,8 @@
 #include "riginput.h"
+#if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
+#include "rigmotion.h"
+#include <QTimer>
+#endif
 
 // Use the native entry point instead of SDL's WinMain wrapper.
 #ifdef CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER
@@ -356,6 +360,9 @@ int RunMain(QGuiApplication &app, Settings *settings, bool exit_app_on_stream_ex
 {
 	QmlMainWindow main_window(settings, exit_app_on_stream_exit);
 	main_window.show();
+#if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
+	QTimer::singleShot(0,&app,[]{RigMotion::RegisterProfile();});
+#endif
 	return app.exec();
 }
 
@@ -363,5 +370,8 @@ int RunStream(QGuiApplication &app, const StreamSessionConnectInfo &connect_info
 {
 	QmlMainWindow main_window(connect_info);
 	main_window.show();
+#if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
+	QTimer::singleShot(0,&app,[]{RigMotion::RegisterProfile();});
+#endif
 	return app.exec();
 }

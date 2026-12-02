@@ -26,6 +26,13 @@
 #include <QFileInfo>
 #include <QLocale>
 #include <QDebug>
+#include <QProcess>
+#include <QPointer>
+#include <QCoreApplication>
+#include <QSaveFile>
+#include <QTimer>
+#include <QDesktopServices>
+#include <QUrl>
 namespace {
 struct Setting {const char *key,*label;double RigMotionConfig::*member,lo,hi,step;};
 const Setting settings[]={
@@ -60,42 +67,89 @@ RigMotionConfig loadConfig(){
     if(c.highHz<c.lowHz)c.highHz=c.lowHz;
     return c;
 }
-const QStringList fields={"YawDegrees","PitchDegrees","RollDegrees","YawRateDegreesPerSecond","PitchRateDegreesPerSecond","RollRateDegreesPerSecond","LocalSurgeMs2","LocalSwayMs2","LocalHeaveMs2","LocalVelocityForwardMps","LocalVelocityLateralMps","LocalVelocityUpMps","SpeedKmh","EngineRpm","Gear"};
+const QStringList fields={"PitchDegrees","RollDegrees","LocalHeaveMs2"};
+const QString profileId="a3b8c5e1-7f42-4a69-9d26-e53b107c8f94";
+constexpr quint16 profilePort=30789;
+QPointer<QProcess> setupProcess;
+QString setupStatus="Motion profile not yet registered";
+bool writeAtomic(const QString &path,const QByteArray &data) {
+    QSaveFile f(path);
+    return f.open(QIODevice::WriteOnly) && f.write(data)==data.size() && f.commit();
+}
+}
+QString RigMotion::ProfilePath(){
+    const QString local=qEnvironmentVariable("LOCALAPPDATA");
+    if(local.isEmpty())return {};
+    return QDir(local).filePath("ChiakiRig/SimHub/ChiakiRig.simdef");
 }
 RigMotion::Contract RigMotion::ReadContract(const QString &path){
     QFile f(path);if(!f.open(QIODevice::ReadOnly)||f.size()>1024*1024)return {};
     auto bytes=f.readAll();if(bytes.startsWith("\xef\xbb\xbf"))bytes.remove(0,3);
     const auto doc=QJsonDocument::fromJson(bytes).object();
     const auto d=doc.value("TelemetryDefinition").toObject();const auto a=d.value("Fields").toArray();
-    if((a.size()!=13&&a.size()!=15)||d.value("ProtocolVersion").toInt()!=1)return {};
+    if(doc.value("UniqueId").toString().compare(profileId,Qt::CaseInsensitive)!=0 ||
+       a.size()!=fields.size() || d.value("ProtocolVersion").toInt()!=1)return {};
     for(int i=0;i<a.size();++i){auto o=a[i].toObject();if(o.value("FieldType").toString()!=fields[i]||o.value("TypeName").toString()!="StandardField")return {};}
     double game=doc.value("GameSignature").toDouble(),sig=doc.value("TelemetrySignature").toDouble();
     int port=doc.value("DefaultUDPPort").toInt(),maj=d.value("LayoutMajorVersion").toInt(),min=d.value("LayoutMinorVersion").toInt();
-    if(game<=0||game>4294967295.0||sig<=0||sig>4294967295.0||port<1024||port>65535||maj!=1||min<0||min>65535)return {};
+    if(game<=0||game>4294967295.0||sig<=0||sig>4294967295.0||port!=profilePort||maj!=1||min!=0)return {};
     return {quint32(game),quint32(sig),quint16(maj),quint16(min),quint16(port),int(a.size()),path};
 }
-QString RigMotion::Discover(){
-    const QDir dir(QDir(qEnvironmentVariable("LOCALAPPDATA")).filePath("SimHub/ExternalSims/Registrations"));
-    // Reuse only the known VisionMotion registration automatically. Explicit
-    // file selection can reuse the GTA V bridge's matching 13-field contract.
-    for(const auto &file:dir.entryList({"*.shlink","*.simlink"},QDir::Files)){
-        QFile f(dir.filePath(file));if(!f.open(QIODevice::ReadOnly)||f.size()>65536)continue;
-        QString path=QString::fromUtf8(f.readAll()).trimmed();
-        if(path.startsWith(QChar(0xfeff)))path.remove(0,1);
-        if(path.startsWith('"')&&path.endsWith('"'))path=path.mid(1,path.size()-2);
-        if(!path.endsWith(".simdef",Qt::CaseInsensitive))continue;
-        QFile def(path);if(!def.open(QIODevice::ReadOnly)||def.size()>1024*1024)continue;
-        auto raw=def.readAll();if(raw.startsWith("\xef\xbb\xbf"))raw.remove(0,3);
-        auto o=QJsonDocument::fromJson(raw).object();
-        if(o.value("UniqueId").toString().compare("4ca253bd-e8d9-4dbb-a466-e1e11afc7b2e",Qt::CaseInsensitive)==0 && ReadContract(path).fields)return path;
+bool RigMotion::RegisterLink(const QString &path) {
+    if(!ReadContract(path).fields)return false;
+    const QString local=qEnvironmentVariable("LOCALAPPDATA");
+    if(local.isEmpty())return false;
+    const QString dir=QDir(local).filePath("SimHub/ExternalSims/Registrations");
+    if(!QDir().mkpath(dir))return false;
+    return writeAtomic(QDir(dir).filePath(profileId+".shlink"),QDir::toNativeSeparators(QFileInfo(path).absoluteFilePath()).toUtf8());
+}
+void RigMotion::RegisterProfile(){
+#if defined(Q_OS_WIN)
+    const QString path=ProfilePath();
+    if(path.isEmpty()){setupStatus="LOCALAPPDATA is unavailable";return;}
+    if(ReadContract(path).fields){
+        setupStatus=RegisterLink(path)?"Chiaki Rig Motion (PS5) registered - UDP 30789":"Could not write Chiaki's SimHub registration";
+        return;
     }
-    return {};
+    if(setupProcess)return;
+    const QString root=QFileInfo(path).absolutePath();
+    if(!QDir().mkpath(root)){setupStatus="Cannot create Chiaki profile directory";return;}
+    QFile resource(":/rig/RegisterChiakiMotion.ps1");
+    const QString script=QDir(root).filePath("RegisterChiakiMotion.ps1");
+    if(!resource.open(QIODevice::ReadOnly)||!writeAtomic(script,resource.readAll())){
+        setupStatus="Cannot extract the built-in SimHub setup script";return;
+    }
+    const QString systemRoot=qEnvironmentVariable("SystemRoot");
+    if(systemRoot.isEmpty()){setupStatus="Windows SystemRoot is unavailable";return;}
+    const QString ps=QDir(systemRoot).filePath("System32/WindowsPowerShell/v1.0/powershell.exe");
+    auto *proc=new QProcess(QCoreApplication::instance());
+    setupProcess=proc;
+    proc->setProgram(ps);
+    proc->setArguments({"-NoLogo","-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",QDir::toNativeSeparators(script),"-DefinitionPath",QDir::toNativeSeparators(path)});
+    proc->setProcessChannelMode(QProcess::MergedChannels);
+    setupStatus="Generating Chiaki profile with installed SimHub...";
+    QObject::connect(proc,&QProcess::errorOccurred,proc,[proc](QProcess::ProcessError error){
+        if(error==QProcess::FailedToStart){
+            setupStatus="SimHub setup could not start: "+proc->errorString();
+            setupProcess=nullptr;proc->deleteLater();
+        }
+    });
+    QObject::connect(proc,&QProcess::finished,proc,[proc,path](int code,QProcess::ExitStatus exit){
+        const QString output=QString::fromLocal8Bit(proc->readAll()).trimmed();
+        if(exit==QProcess::NormalExit && code==0 && RegisterLink(path))
+            setupStatus="Chiaki Rig Motion (PS5) registered - UDP 30789";
+        else setupStatus="SimHub setup failed: "+(output.isEmpty()?QString("exit %1").arg(code):output.left(1200));
+        qInfo().noquote()<<setupStatus;
+        setupProcess=nullptr;proc->deleteLater();
+    });
+    QTimer::singleShot(45000,proc,[proc]{if(proc->state()!=QProcess::NotRunning)proc->kill();});
+    proc->start();
+#endif
 }
 RigMotion::RigMotion():config(loadConfig()){
     QSettings s("Chiaki","ChiakiRig");
     enabled=s.value(key("enabled"),false).toBool();logging=s.value(key("log"),true).toBool();
-    QString path=s.value(key("profile")).toString();if(path.isEmpty())path=Discover();
-    contract=ReadContract(path);
+    contract=ReadContract(ProfilePath());
     emitter=QRandomGenerator::global()->generate64();session=QRandomGenerator::global()->generate64();
     clock.start();elapsed.start();status=enabled?"Motion disarmed - F9 to arm":"Motion disabled";
 }
@@ -106,23 +160,22 @@ QByteArray RigMotion::Packet(const RigMotionValues &v,bool running){
     d<<contract.game<<contract.signature<<contract.major<<contract.minor<<emitter<<quint8(0)<<++counter<<quint8(running)<<quint8(!running)<<session
      <<quint8(0)<<quint8(running)<<quint8(0)<<quint8(0)<<double(clock.elapsed()/1000.0)<<quint32(0);
     d.setFloatingPointPrecision(QDataStream::SinglePrecision);
-    const float vals[]={0,float(v.pitch),float(v.roll),0,0,0,0,0,float(v.heave),0,0,0,0};
-    for(float x:vals)d<<x;
-    if(contract.fields==15){d<<float(0);const char gear[8]={};d.writeRawData(gear,8);}
+    d<<float(v.pitch)<<float(v.roll)<<float(v.heave);
     return data;
 }
 void RigMotion::Send(const RigMotionValues &v,bool running){
     if(!contract.fields)return;
     const auto data=Packet(v,running);
-    if(data.size()!=(contract.fields==15?119:107))return;
+    if(data.size()!=67)return;
     if(socket.writeDatagram(data,QHostAddress::LocalHost,contract.port)!=data.size())status="Motion UDP send failed: "+socket.errorString();
     else if(running)wasSending=true;
 }
 bool RigMotion::Toggle(){
     if(armed){Stop();return false;}
     if(!enabled){status="Motion disabled in settings";return false;}
-    if(!contract.fields){status="No valid signed SimHub definition; select it in Motion settings";return false;}
-    core.Reset();tick.invalidate();elapsed.restart();session=QRandomGenerator::global()->generate64();counter=0;
+    contract=ReadContract(ProfilePath());
+    if(!contract.fields || !RegisterLink(contract.path)){status="Chiaki Motion profile not ready; open Motion settings to retry setup";return false;}
+    core.Reset();tick.invalidate();spectralTick.invalidate();lastBand={};elapsed.restart();session=QRandomGenerator::global()->generate64();counter=0;
     armed=true;status=QString("Motion armed: localhost:%1 (%2 fields)").arg(contract.port).arg(contract.fields);
     if(logging){
         const QString root=QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
@@ -133,19 +186,22 @@ bool RigMotion::Toggle(){
 }
 void RigMotion::Stop(){
     if(wasSending){for(int i=0;i<3;++i)Send({},false);}
-    wasSending=false;armed=false;core.Reset();tick.invalidate();
+    wasSending=false;armed=false;core.Reset();tick.invalidate();spectralTick.invalidate();lastBand={};
     if(csv.isOpen()){csv.flush();csv.close();}
     status=enabled?"Motion disarmed - F9 to arm":"Motion disabled";
 }
 QString RigMotion::Tick(bool active,double steer,double gas,double brake,RigHapticSignal &signal){
     if(!active){if(armed||wasSending)Stop();return status;}
     if(!armed)return status;
-    // 25 Hz transmission/spectral analysis. No buffered motion on UI stalls.
-    if(tick.isValid() && tick.elapsed()<40)return status;
-    double dt=tick.isValid()?tick.elapsed()/1000.0:0.04;
+    // Target 62.5 Hz with the existing 8 ms rig timer; spectrum remains 25 Hz.
+    if(tick.isValid() && tick.elapsed()<16)return status;
+    double dt=tick.isValid()?tick.elapsed()/1000.0:0.016;
     if(dt>0.25){Stop();status="Motion disarmed: update stalled";return status;}
     tick.restart();
-    auto band=signal.AnalyzeBand(config.lowHz,config.highHz);
+    if(!spectralTick.isValid() || spectralTick.elapsed()>=40){
+        lastBand=signal.AnalyzeBand(config.lowHz,config.highHz);spectralTick.restart();
+    }
+    const auto band=lastBand;
     auto v=core.Step(config,steer,gas,brake,band.fresh,band.rms,band.fraction,dt);
     Send(v,true);
     if(csv.isOpen()) {
@@ -156,15 +212,15 @@ QString RigMotion::Tick(bool active,double steer,double gas,double brake,RigHapt
 }
 bool RigMotion::SelfTest(){
     if(!RigMotionCore::SelfTest())return false;
-    RigMotion m;m.contract={1,2,1,1,30781,15,{}};
+    RigMotion m;m.contract={1,2,1,0,profilePort,3,{}};
     RigMotionValues v;v.pitch=2;v.roll=-3;v.heave=0.5;
     auto b=m.Packet(v,true);
-    if(b.size()!=119 || b[0]!=1 || b[4]!=2 || b[29]!=1)return false;
-    // Header 55 bytes: fields yaw,pitch,roll,...,heave at index 8.
+    if(b.size()!=67 || b[0]!=1 || b[4]!=2 || b[29]!=1)return false;
     QDataStream d(b.mid(55));d.setByteOrder(QDataStream::LittleEndian);d.setFloatingPointPrecision(QDataStream::SinglePrecision);
-    float x=0;d>>x;if(x!=0)return false;d>>x;if(x!=2)return false;d>>x;if(x!=-3)return false;
-    for(int i=3;i<=8;++i)d>>x;if(x!=0.5f)return false;
-    m.contract.fields=13;return m.Packet({},false).size()==107;
+    float pitch=0,roll=0,heave=0;d>>pitch>>roll>>heave;
+    if(pitch!=2 || roll!=-3 || heave!=0.5f)return false;
+    auto stopped=m.Packet({},false);
+    return stopped.size()==67 && stopped[29]==0 && stopped[30]==1;
 }
 void RigMotion::Configure(QWidget *parent){
     QDialog dlg(parent);dlg.setWindowTitle("Rig Motion - SimHub");dlg.resize(720,780);
@@ -173,13 +229,20 @@ void RigMotion::Configure(QWidget *parent){
     auto *intro=new QLabel("Synthetic axis motion and real PS5 haptic frequency triggers. SimHub remains responsible for actuator limits and emergency stop. Test with actuators disabled first. F9 arms/disarms each stream; losing focus or input disconnect disarms. No measured vehicle speed.");
     intro->setWordWrap(true);outer->addWidget(intro);
     auto *enable=new QCheckBox("Allow motion (F9 to arm in stream)");enable->setChecked(s.value(key("enabled"),false).toBool());outer->addWidget(enable);
+    RegisterProfile();
     auto *row=new QHBoxLayout;outer->addLayout(row);
-    auto *path=new QLineEdit(s.value(key("profile"),Discover()).toString());row->addWidget(path,1);
-    auto *browse=new QPushButton("Select signed .simdef");row->addWidget(browse);
-    QObject::connect(browse,&QPushButton::clicked,&dlg,[&]{auto p=QFileDialog::getOpenFileName(&dlg,"Select existing SimHub definition",path->text(),"SimHub definition (*.simdef)");if(!p.isEmpty())path->setText(p);});
+    auto *retry=new QPushButton("Register / repair Chiaki profile");row->addWidget(retry);
+    auto *folder=new QPushButton("Open profile folder");row->addWidget(folder);
+    QObject::connect(retry,&QPushButton::clicked,&dlg,[]{RegisterProfile();});
+    QObject::connect(folder,&QPushButton::clicked,&dlg,[]{
+        const QString path=ProfilePath();if(!path.isEmpty())QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(path).absolutePath()));
+    });
     auto *info=new QLabel;info->setWordWrap(true);outer->addWidget(info);
-    auto update=[&]{auto p=ReadContract(path->text());info->setText(p.fields?QString("Valid saved definition: %1 fields | UDP 127.0.0.1:%2").arg(p.fields).arg(p.port):"No valid signed 13/15-field definition. Select the existing VisionMotion/GTA profile saved by SimHub.");};
-    QObject::connect(path,&QLineEdit::textChanged,&dlg,update);update();
+    auto update=[&]{
+        info->setText(setupStatus+"\nIn SimHub select Chiaki Rig Motion (PS5). Restart SimHub once if the new game is not listed. Local UDP port 30789.");
+        retry->setEnabled(!setupProcess);
+    };
+    QTimer setupPoll;QObject::connect(&setupPoll,&QTimer::timeout,&dlg,update);setupPoll.start(500);update();
     auto *scroll=new QScrollArea;scroll->setWidgetResizable(true);outer->addWidget(scroll,1);
     auto *body=new QWidget;scroll->setWidget(body);auto *form=new QFormLayout(body);
     auto *road=new QCheckBox("Enable random road heave");road->setChecked(c.randomRoad);form->addRow(road);
@@ -195,12 +258,13 @@ void RigMotion::Configure(QWidget *parent){
     auto *buttons=new QDialogButtonBox(QDialogButtonBox::Save|QDialogButtonBox::Cancel);outer->addWidget(buttons);
     QObject::connect(buttons,&QDialogButtonBox::rejected,&dlg,&QDialog::reject);
     QObject::connect(buttons,&QDialogButtonBox::accepted,&dlg,[&]{
-        if(enable->isChecked()&&!ReadContract(path->text()).fields){QMessageBox::warning(&dlg,"SimHub","Select a valid signed definition first.");return;}
+        if(enable->isChecked()&&!RegisterLink(ProfilePath())){QMessageBox::warning(&dlg,"SimHub","Chiaki profile is not ready. "+setupStatus);return;}
         if(c.highHz<c.lowHz){QMessageBox::warning(&dlg,"Frequency band","Upper frequency must be at least the lower frequency.");return;}
         dlg.accept();
     });
     if(dlg.exec()==QDialog::Accepted){
-        s.setValue(key("enabled"),enable->isChecked());s.setValue(key("profile"),path->text());
+        s.setValue(key("enabled"),enable->isChecked());
+        s.remove(key("profile"));
         s.setValue(key("road"),road->isChecked());s.setValue(key("rumble"),rumble->isChecked());s.setValue(key("log"),log->isChecked());
         for(const auto &item:settings)s.setValue(key(item.key),c.*item.member);
         s.sync();
