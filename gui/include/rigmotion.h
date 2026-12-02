@@ -19,6 +19,7 @@ public:
     bool Toggle();
     bool IsArmed() const {return armed;}
     QString Status() const {return status;}
+    QString Diagnostics() const;
     QString Tick(bool active,double steer,double gas,double brake,RigHapticSignal &signal);
     void Stop();
 private:
@@ -35,6 +36,10 @@ private:
     QFile csv;
     QElapsedTimer clock, tick, elapsed, spectralTick;
     RigHapticSignal::Band lastBand;
+    RigMotionValues lastMotion{};
+    double lastLevel=0,lastShare=0,heavePeak=0,impactPeak=0;
+    int lastSource=0;
+    bool lastTrigger=false;
     quint64 emitter=0,session=0,counter=0;
     bool enabled=false,armed=false,logging=false,wasSending=false;
     QString status;

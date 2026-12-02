@@ -1038,7 +1038,7 @@ QString StreamSession::RigHapticDiagnostics()
         .arg(raw.pcmPackets).arg(raw.pcmRms*100,0,'f',2).arg(raw.peakPcm*100,0,'f',1)
         .arg(band.fresh?QString::number(band.peakHz,'f',0):QString("-"))
         .arg(raw.rumbleEvents).arg(int(raw.left)).arg(int(raw.right)).arg(raw.rumbleFresh?"yes":"no")
-        .arg(rig_input?rig_input->FeedbackDiagnostics():QString("Rig sender inactive"));
+        .arg(rig_input?rig_input->FeedbackDiagnostics()+"\n"+rig_input->MotionDiagnostics():QString("Rig sender inactive"));
 #else
     return {};
 #endif

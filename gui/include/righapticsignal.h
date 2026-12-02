@@ -25,6 +25,14 @@ public:
         std::lock_guard<std::mutex> lock(mutex);
         if(now-last>std::chrono::milliseconds(80)) count=cursor=pendingBytes=0;
         last=now; ++frames;
+        // Latch the energy of short packets before the next packet can overwrite it.
+        double packetRms=0;
+        for(int ch=0;ch<2;++ch){
+            double sum=0,sq=0;const size_t n=bytes/4;
+            for(size_t i=ch*2;i<bytes;i+=4){unsigned u=unsigned(data[i])|(unsigned(data[i+1])<<8);double v=(u>=32768?int(u)-65536:int(u))/32768.0;sum+=v;sq+=v*v;}
+            packetRms=(std::max)(packetRms,std::sqrt((std::max)(0.0,sq/n-(sum/n)*(sum/n))));
+        }
+        if(now-pcmHoldAt>std::chrono::milliseconds(100) || packetRms>=pcmHold){pcmHold=packetRms;pcmHoldAt=now;}
         // Independent, bounded FIFO for an optional waveform consumer.
         // Never block the audio producer on the receiver or replay stale data.
         const size_t copyBytes=(std::min)(bytes,pending.size());
@@ -60,6 +68,8 @@ public:
     void PushRumble(uint8_t l,uint8_t r) {
         std::lock_guard<std::mutex> lock(mutex);
         rumbleLeft=l;rumbleRight=r;rumbleLast=Clock::now();++rumbleEvents;
+        const double amplitude=(std::max)(l,r)/255.0;
+        if(rumbleLast-rumbleHoldAt>std::chrono::milliseconds(120) || amplitude>=rumbleHold){rumbleHold=amplitude;rumbleHoldAt=rumbleLast;}
         peakRumble=(std::max)(peakRumble,(std::max)(l,r)/255.0);
     }
     RawStatus Snapshot() {
@@ -77,6 +87,8 @@ public:
                 out.pcmRms=(std::max)(out.pcmRms,std::sqrt((std::max)(0.0,squares/count-(sum/count)*(sum/count))));
             }
         }
+        if(now-pcmHoldAt<=std::chrono::milliseconds(100) && pcmHold>0){out.pcmFresh=true;out.pcmRms=(std::max)(out.pcmRms,pcmHold);}
+        if(now-rumbleHoldAt<=std::chrono::milliseconds(120) && rumbleHold>0){out.rumbleFresh=true;out.rumbleLevel=(std::max)(out.rumbleLevel,rumbleHold);}
         out.peakPcm=peakPcm;out.peakRumble=peakRumble;
         return out;
     }
@@ -166,7 +178,7 @@ public:
     void Clear() {
         std::lock_guard<std::mutex> lock(mutex);
         cursor=count=pendingBytes=0;last=rumbleLast=Clock::time_point{};
-        rumbleLeft=rumbleRight=0;peakPcm=peakRumble=0;frames=rumbleEvents=0;
+        rumbleLeft=rumbleRight=0;peakPcm=peakRumble=pcmHold=rumbleHold=0;frames=rumbleEvents=0;pcmHoldAt=rumbleHoldAt=Clock::time_point{};
     }
     static double Strength(const Reading &r,int limit,int boost) {
         if(!r.fresh)return 0;
@@ -196,7 +208,10 @@ public:
         if(!band.fresh || band.peakHz!=50 || band.fraction<0.8 || outside.fraction>0.05)return false;
         signal.PushRumble(64,128);const auto raw=signal.Snapshot();
         if(!raw.rumbleFresh || raw.rumbleEvents!=1 || raw.rumbleLevel<0.49 || raw.pcmPackets!=1)return false;
+        signal.PushRumble(0,0);
+        if(signal.Snapshot().rumbleLevel<0.49)return false; // short pulse survives a stop packet
         signal.Clear();
+        if(signal.Snapshot().rumbleLevel!=0 || signal.Snapshot().pcmRms!=0)return false;
         return Strength(signal.Read(),10,20)==0 && !signal.AnalyzeBand(25,75).fresh;
     }
 private:
@@ -208,6 +223,6 @@ private:
     size_t cursor=0,count=0;
     uint64_t frames=0,rumbleEvents=0;
     uint8_t rumbleLeft=0,rumbleRight=0;
-    double peakPcm=0,peakRumble=0;
-    Clock::time_point last{},rumbleLast{};
+    double peakPcm=0,peakRumble=0,pcmHold=0,rumbleHold=0;
+    Clock::time_point last{},rumbleLast{},pcmHoldAt{},rumbleHoldAt{};
 };

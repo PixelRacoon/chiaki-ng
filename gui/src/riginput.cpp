@@ -492,6 +492,7 @@ bool RigInput::TrueforceBridgeEnabled(){
     QSettings s("Chiaki","ChiakiRig");
     return s.value("RigTrueforceBridgeV1/enabled",false).toBool();
 }
+QString RigInput::MotionDiagnostics() const {return motion?motion->Diagnostics():QString("Motion unavailable");}
 QString RigInput::FeedbackDiagnostics() const {
     if(!tfEnabled)return "TRUEFORCE bridge disabled";
     return QString("TRUEFORCE UDP: %1 packets | helper: %2").arg(tfPackets).arg(tfAck.isValid() && tfAck.elapsed()<1000?(tfAudioOpen?"receiving / audio open":"receiving / audio stopped"):"no recent reply");

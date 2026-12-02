@@ -186,6 +186,15 @@ RigMotion::RigMotion():config(loadConfig()){
     clock.start();elapsed.start();status=enabled?"Motion disarmed - F9 to arm":"Motion disabled";
 }
 RigMotion::~RigMotion(){Stop();}
+QString RigMotion::Diagnostics() const {
+    if(!enabled)return "Motion disabled in settings";
+    if(!armed)return "Motion not armed: "+status;
+    const QString source=lastSource==2?"Classic rumble":lastSource==1?"PCM":"none";
+    return QString("Heave source: %1 | level %2% | band %3% | trigger %4\nHeave sent: %5 m/s2 | peak %6 | haptic peak %7 | limit %8")
+        .arg(source).arg(lastLevel*100,0,'f',2).arg(lastShare*100,0,'f',1)
+        .arg(!config.rumbleTrigger?"disabled":lastTrigger?"ON":"off")
+        .arg(lastMotion.heave,0,'f',3).arg(heavePeak,0,'f',3).arg(impactPeak,0,'f',3).arg(config.heaveLimit,0,'f',2);
+}
 QByteArray RigMotion::Packet(const RigMotionValues &v,bool running){
     QByteArray data;QDataStream d(&data,QIODevice::WriteOnly);
     d.setByteOrder(QDataStream::LittleEndian);d.setFloatingPointPrecision(QDataStream::DoublePrecision);
@@ -200,7 +209,7 @@ void RigMotion::Send(const RigMotionValues &v,bool running){
     const auto data=Packet(v,running);
     if(data.size()!=67){status="Motion UDP: unexpected packet length";return;}
     if(socket.writeDatagram(data,QHostAddress::LocalHost,contract.port)!=data.size())status="Motion UDP send failed: "+socket.errorString();
-    else if(running){wasSending=true;status=QString("Motion UDP transmitting to 127.0.0.1:%1 (receiver not confirmed)").arg(contract.port);}
+    else if(running){wasSending=true;lastMotion=v;heavePeak=(std::max)(heavePeak,std::abs(v.heave));impactPeak=(std::max)(impactPeak,std::abs(v.impact));status=QString("Motion UDP transmitting to 127.0.0.1:%1 (receiver not confirmed)").arg(contract.port);}
 }
 bool RigMotion::Toggle(){
     if(armed){Stop();return false;}
@@ -208,6 +217,7 @@ bool RigMotion::Toggle(){
     contract=ReadContract(ProfilePath());
     if(!contract.fields || !RegisterLink(contract.path)){status="Chiaki Motion profile not ready: "+setupStatus;return false;}
     core.Reset();tick.invalidate();spectralTick.invalidate();lastBand={};elapsed.restart();session=QRandomGenerator::global()->generate64();
+    lastMotion={};lastLevel=lastShare=heavePeak=impactPeak=0;lastSource=0;lastTrigger=false;
     armed=true;status=QString("Motion armed: localhost:%1 (%2 fields). Select Chiaki Rig Motion in SimHub.").arg(contract.port).arg(contract.fields);
     if(logging){
         const QString root=QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
@@ -220,7 +230,7 @@ bool RigMotion::Toggle(){
 }
 void RigMotion::Stop(){
     if(wasSending){for(int i=0;i<3;++i)Send({},false);}
-    wasSending=false;armed=false;core.Reset();tick.invalidate();spectralTick.invalidate();lastBand={};
+    wasSending=false;armed=false;lastMotion={};lastTrigger=false;core.Reset();tick.invalidate();spectralTick.invalidate();lastBand={};
     if(csv.isOpen()){csv.flush();csv.close();}
     status=enabled?"Motion disarmed - F9 to arm":"Motion disabled";
 }
@@ -244,6 +254,8 @@ QString RigMotion::Tick(bool active,double steer,double gas,double brake,RigHapt
     const bool useClassic=config.classicRumble && raw.rumbleFresh && raw.rumbleLevel>0 &&
         (!fresh || level<config.threshold || share*100<config.bandShare);
     if(useClassic){level=raw.rumbleLevel;share=1;fresh=true;}
+    lastSource=useClassic?2:(fresh?1:0);lastLevel=level;lastShare=share;
+    lastTrigger=config.rumbleTrigger && fresh && level>=config.threshold && share*100>=config.bandShare;
     auto v=core.Step(config,steer,gas,brake,fresh,level,share,dt);
     Send(v,true);
     if(csv.isOpen()) {
@@ -302,24 +314,42 @@ void RigMotion::Configure(QWidget *parent){
     QElapsedTimer probeTime;
     auto *probeButton=new QPushButton("Test neutral UDP (30 seconds)");
     auto *probeStatus=new QLabel("No test running. Disable actuators before testing.");
+    auto *heaveTest=new QPushButton("Test direct heave (6 seconds, 1 Hz)");
+    auto *rumbleTest=new QPushButton("Test rumble processing (6 seconds)");
+    int probeMode=0;double testAmplitude=0;
+    RigHapticSignal testSignal;
     probeStatus->setWordWrap(true);
     outer->addWidget(probeButton);
+    auto *testRow=new QHBoxLayout;testRow->addWidget(heaveTest);testRow->addWidget(rumbleTest);outer->addLayout(testRow);
     outer->addWidget(probeStatus);
     auto stopProbe=[&]{
         probeTimer.stop();probe.Stop();
         probeButton->setText("Test neutral UDP (30 seconds)");
+        heaveTest->setText("Test direct heave (6 seconds, 1 Hz)");
+        rumbleTest->setText("Test rumble processing (6 seconds)");
+        testSignal.Clear();probeMode=0;
     };
     QObject::connect(&probeTimer,&QTimer::timeout,&dlg,[&]{
-        if(probeTime.elapsed()>=30000){
-            const auto sent=probe.counter;
+        const int duration=probeMode==0?30000:6000;
+        if(probeTime.elapsed()>=duration){
+            const auto sent=probe.counter;const double peak=probe.heavePeak;
             stopProbe();
-            probeStatus->setText(QString("Test finished (%1 packet attempts). Check SimHub receiver; local sends do not confirm reception.").arg(sent));
+            probeStatus->setText(QString("Test finished (%1 packet attempts, peak heave %2 m/s2). Check SimHub receiver; local sends do not confirm reception.").arg(sent).arg(peak,0,'f',3));
             return;
         }
-        probe.Send({},true);
-        probeStatus->setText(QString("%1 | packets attempted: %2 | %3 s left | signature %4 / %5")
-            .arg(probe.status).arg(probe.counter).arg((30000-probeTime.elapsed()+999)/1000)
-            .arg(probe.contract.game,8,16,QLatin1Char('0')).arg(probe.contract.signature,8,16,QLatin1Char('0')));
+        const double seconds=probeTime.elapsed()/1000.0;
+        if(probeMode==1){
+            const double envelope=std::clamp((std::min)(seconds,6.0-seconds),0.0,1.0);
+            RigMotionValues value;value.heave=testAmplitude*envelope*std::sin(2*3.141592653589793*seconds);
+            probe.Send(value,true);
+        } else if(probeMode==2){
+            const bool on=std::fmod(seconds,2.0)<0.6 && seconds<5;
+            testSignal.PushRumble(on?128:0,on?128:0);
+            probe.Tick(true,0,0,0,testSignal);
+        } else probe.Send({},true);
+        probeStatus->setText(QString("%1 | packets: %2 | %3 s left | heave %4 m/s2 | peak %5")
+            .arg(probe.status).arg(probe.counter).arg((duration-probeTime.elapsed()+999)/1000)
+            .arg(probe.lastMotion.heave,0,'f',3).arg(probe.heavePeak,0,'f',3));
     });
     QObject::connect(probeButton,&QPushButton::clicked,&dlg,[&]{
         if(probeTimer.isActive()){stopProbe();probeStatus->setText("Neutral UDP test stopped.");return;}
@@ -328,6 +358,7 @@ void RigMotion::Configure(QWidget *parent){
         if(!probe.contract.fields || !RegisterLink(probe.contract.path)){
             probeStatus->setText("Profile not ready: "+setupStatus);return;
         }
+        probeMode=0;probe.heavePeak=probe.impactPeak=0;
         probe.session=QRandomGenerator::global()->generate64();
         probe.elapsed.restart();probeTime.start();
         probeButton->setText("Stop neutral UDP test");
@@ -341,7 +372,31 @@ void RigMotion::Configure(QWidget *parent){
     auto *continuous=new QCheckBox("Continuous haptic heave (otherwise isolated impacts)");continuous->setChecked(c.continuousRumble);form->addRow(continuous);
     auto *all=new QCheckBox("All haptic frequencies (diagnostic / amplitude mode)");all->setChecked(c.allFrequencies);form->addRow(all);
     auto *fallback=new QCheckBox("Also use classic PS5 rumble events (amplitude only)");fallback->setChecked(c.classicRumble);form->addRow(fallback);
-    auto *hint=new QLabel("F10 in the stream shows live PCM, classic rumble and TRUEFORCE helper diagnostics. For initial diagnosis enable all frequencies and use a low threshold, then narrow the Hz band.");hint->setWordWrap(true);form->addRow(hint);
+    auto *hint=new QLabel("F10 in the stream shows live PCM, classic rumble, selected heave source, actual sent heave and peaks. Direct heave bypasses PS5 and filters; rumble test exercises the current rumble settings with synthetic events. Tests are limited to 0.3 m/s2 or your lower configured limit.");hint->setWordWrap(true);form->addRow(hint);
+    auto startHeaveTest=[&](int mode){
+        if(probeTimer.isActive()){stopProbe();probeStatus->setText("Test stopped.");return;}
+        if(mode==2 && (!rumble->isChecked() || !fallback->isChecked())){
+            probeStatus->setText("Enable PS5 haptic / rumble heave and classic rumble for the processing test.");return;
+        }
+        if(QMessageBox::question(&dlg,"Motion test","Disable physical actuators first and inspect the SimHub output. Only repeat with actuators enabled at safe low limits and with emergency stop available. Stop other motion senders. Continue?")!=QMessageBox::Yes)return;
+        probe.contract=ReadContract(ProfilePath());
+        if(!probe.contract.fields || !RegisterLink(probe.contract.path)){probeStatus->setText("Profile not ready: "+setupStatus);return;}
+        testAmplitude=(std::min)(0.3,c.heaveLimit);
+        if(testAmplitude<=0){probeStatus->setText("Combined heave hard limit is zero.");return;}
+        probeMode=mode;probe.config=c;probe.config.randomRoad=false;
+        probe.config.rumbleTrigger=rumble->isChecked();probe.config.classicRumble=fallback->isChecked();
+        probe.config.continuousRumble=continuous->isChecked();probe.config.allFrequencies=all->isChecked();
+        probe.config.heaveLimit=testAmplitude;probe.config.impactMax=(std::min)(c.impactMax,testAmplitude);
+        probe.core.Reset();probe.tick.invalidate();probe.spectralTick.invalidate();probe.lastBand={};
+        probe.lastMotion={};probe.heavePeak=probe.impactPeak=0;probe.armed=mode==2;
+        testSignal.Clear();
+        probe.session=QRandomGenerator::global()->generate64();probe.elapsed.restart();probeTime.start();
+        probe.Send({},true);
+        (mode==1?heaveTest:rumbleTest)->setText("Stop test");
+        probeTimer.start();
+    };
+    QObject::connect(heaveTest,&QPushButton::clicked,&dlg,[&]{startHeaveTest(1);});
+    QObject::connect(rumbleTest,&QPushButton::clicked,&dlg,[&]{startHeaveTest(2);});
     for(const auto &item:settings){
         auto *spin=new QDoubleSpinBox;const bool percent=item.member==&RigMotionConfig::threshold;const double factor=percent?100:1;
         spin->setDecimals(2);spin->setRange(item.lo*factor,item.hi*factor);spin->setSingleStep(item.step*factor);spin->setValue(c.*item.member*factor);

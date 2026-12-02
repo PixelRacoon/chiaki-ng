@@ -34,6 +34,7 @@ public:
     QString UpdateFeedback(RigHapticSignal &signal, bool active);
     void StopFeedback();
     QString FeedbackDiagnostics() const;
+    QString MotionDiagnostics() const;
     QString ToggleMotion(bool startOnly=false);
     QString InputStatus() const;
     QString UpdateMotion(bool active,RigHapticSignal &signal);
