@@ -338,7 +338,7 @@ jobs:
           $dll = @(Get-ChildItem rig-sdl-build -Recurse -File -Filter SDL2.dll)
           if ($dll.Count -ne 1) { throw 'Patched SDL2.dll missing or ambiguous' }
           $exports = (& dumpbin.exe /EXPORTS $dll[0].FullName | Out-String)
-          foreach ($symbol in @('ChiakiRigSineCreate','ChiakiRigSinePlay','ChiakiRigSineClose')) {
+          foreach ($symbol in @('ChiakiRigSineCreate','ChiakiRigSinePlay','ChiakiRigSineClose','ChiakiRigSineStatus')) {
             if ($exports -notmatch $symbol) { throw "Missing DirectInput extension export: $symbol" }
           }
           Copy-Item $dll[0].FullName 'rig-sdl-build/SDL2-rig.dll' -Force

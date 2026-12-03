@@ -100,3 +100,17 @@ __declspec(dllexport) void SDLCALL ChiakiRigSineClose(void *handle)
     if(s->device)IDirectInputDevice8_Release(s->device);
     SDL_free(s);
 }
+
+// Read-only driver state. Neither success nor PLAYING proves actual motor torque.
+__declspec(dllexport) int SDLCALL ChiakiRigSineStatus(void *handle, unsigned *effectFlags, unsigned *deviceFlags)
+{
+    ChiakiRigSine *s=(ChiakiRigSine *)handle;
+    DWORD ef=0,df=0;
+    int valid=0;
+    if(!s || !s->effect || !s->device)return 0;
+    if(SUCCEEDED(IDirectInputEffect_GetEffectStatus(s->effect,&ef)))valid|=1;
+    if(SUCCEEDED(IDirectInputDevice8_GetForceFeedbackState(s->device,&df)))valid|=2;
+    if(effectFlags)*effectFlags=(unsigned)ef;
+    if(deviceFlags)*deviceFlags=(unsigned)df;
+    return valid;
+}

@@ -7,6 +7,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
+#include <QFile>
 #include <QStandardPaths>
 #include <QDesktopServices>
 #include <QUrl>
@@ -53,9 +54,11 @@ struct ClassicSDL {
     using CreateSineFn=void *(*)(SDL_Joystick *,int,int *,int *);
     using PlaySineFn=int (*)(void *,int,int,int);
     using CloseSineFn=void (*)(void *);
+    using SineStatusFn=int (*)(void *,unsigned *,unsigned *);
     CreateSineFn CreateSine=nullptr;
     PlaySineFn PlaySine=nullptr;
     CloseSineFn CloseSine=nullptr;
+    SineStatusFn SineStatus=nullptr;
 #define RIG_SDL_FUNCTION(name) decltype(&SDL_##name) name = nullptr
     RIG_SDL_FUNCTION(SetMainReady);
     RIG_SDL_FUNCTION(SetHint);
@@ -99,6 +102,7 @@ struct ClassicSDL {
         CreateSine=reinterpret_cast<CreateSineFn>(library.resolve("ChiakiRigSineCreate"));
         PlaySine=reinterpret_cast<PlaySineFn>(library.resolve("ChiakiRigSinePlay"));
         CloseSine=reinterpret_cast<CloseSineFn>(library.resolve("ChiakiRigSineClose"));
+        SineStatus=reinterpret_cast<SineStatusFn>(library.resolve("ChiakiRigSineStatus"));
         SDL_version version{};
         GetVersion(&version);
         if(version.major!=2) {error="Expected native SDL2";return;}
@@ -160,6 +164,9 @@ struct RigDirectFeedback {
     int duration=0,gain=-1,center=-1;
     QString status="Direct FFB disarmed - Shift+F10 to arm, Ctrl+F10 to test";
     bool fault=false,liveArmed=false;
+    quint64 bursts=0;
+    QString driverState="No effect started";
+    bool driverReportedPlaying=false;
     ~RigDirectFeedback(){Close();}
     void Close(){
         if(effect && device)device->api->CloseSine(effect);
@@ -168,6 +175,16 @@ struct RigDirectFeedback {
     void Stop(){Close();test.invalidate();liveArmed=false;}
     bool Fail(const QString &reason){
         Stop();fault=true;status=reason+" | stopped; re-open F8 to retry";return false;
+    }
+    void ReadStatus(){
+        if(!effect || !device || !device->api->SineStatus)return;
+        unsigned effectFlags=0,deviceFlags=0;
+        const int valid=device->api->SineStatus(effect,&effectFlags,&deviceFlags);
+        if(valid&1)driverReportedPlaying=driverReportedPlaying || (effectFlags&1);
+        driverState=QString("Driver effect %1 | device flags %2 | ever playing %3")
+            .arg((valid&1)?QString("0x%1").arg(effectFlags,0,16):QString("unavailable"))
+            .arg((valid&2)?QString("0x%1").arg(deviceFlags,0,16):QString("unavailable"))
+            .arg(driverReportedPlaying?"yes":"no");
     }
     bool Play(const std::shared_ptr<NativeRigDevice> &selected,int axis,double fraction,int hz){
         if(fault)return false;
@@ -187,7 +204,7 @@ struct RigDirectFeedback {
         if(magnitude<=0)return true;
         if(device->api->PlaySine(effect,magnitude,periodUs,cycles)<0)
             return Fail("Direct FFB play: "+QString::fromUtf8(device->api->GetError()));
-        duration=(periodUs*cycles+999)/1000;burst.restart();
+        duration=(periodUs*cycles+999)/1000;burst.restart();++bursts;ReadStatus();
         status=QString("Direct FFB %1% / %2 Hz | global gain %3 | center %4")
             .arg(magnitude/100.0,0,'f',2).arg(hz)
             .arg(gain<0?QString("unreadable"):QString::number(gain/100.0)+"%")
@@ -563,7 +580,8 @@ QString RigInput::FeedbackDiagnostics() const {
     if(direct){
         auto *wheel=const_cast<RigInput *>(this)->Find(bindings[0].device);
         const bool exports=wheel && wheel->native && wheel->native->api->CreateSine && wheel->native->api->PlaySine && wheel->native->api->CloseSine;
-        return direct->status+QString("\nFFB steering: %1 | DLL extension: %2 | armed %3").arg(wheel?wheel->name:QString("not found")).arg(exports?"yes":"no").arg(direct->liveArmed?"yes":"no");
+        direct->ReadStatus();
+        return direct->status+QString("\nFFB steering: %1 | DLL extension: %2 | armed %3 | bursts %4\n%5").arg(wheel?wheel->name:QString("not found")).arg(exports?"yes":"no").arg(direct->liveArmed?"yes":"no").arg(direct->bursts).arg(direct->driverState);
     }
     if(!tfEnabled)return "TRUEFORCE bridge disabled";
     return QString("TRUEFORCE UDP: %1 live packets | %2 test packets | helper: %3 | audio queued total %4 KB%5")
@@ -727,6 +745,9 @@ void RigInput::Configure(bool inStream,QWindow *parent)
     ffbLayout->addLayout(directRow);
     auto *directHint=new QLabel("Use the calibrated [Classic SDL2] steering device and the new bundled DLL. Ctrl+F10 in the focused stream: low-force 5 Hz test. Shift+F10 arms/disarms live FFB; test or focus loss disarms it. No global gain, autocenter, reset or stop-all commands in this output. Driver behavior is not guaranteed. Stop immediately if the wheel pulls or changes resistance. Do not use competing FFB apps.");
     directHint->setWordWrap(true);ffbLayout->addWidget(directHint);
+    auto *wheelTest=new QPushButton("Test selected wheel (1 second, max 1%, 20 Hz)");ffbLayout->addWidget(wheelTest);
+    auto *wheelTestStatus=new QLabel("Test independent of PS5 and stream hotkeys. Select Classic SDL2 steering first.");
+    wheelTestStatus->setWordWrap(true);wheelTestStatus->setTextInteractionFlags(Qt::TextSelectableByMouse);ffbLayout->addWidget(wheelTestStatus);
     auto *tfEnable=new QCheckBox("Forward original PS5 haptics to TRUEFORCE audio helper");
     tfEnable->setChecked(!directEnable->isChecked() && TrueforceBridgeEnabled());
     ffbLayout->addWidget(tfEnable);
@@ -1044,6 +1065,54 @@ void RigInput::Configure(bool inStream,QWindow *parent)
         }
     });
     timer.start(20);
+    // Independent, manually triggered finite wheel test. Never changes the saved mode or gain.
+    RigDirectFeedback localTest;
+    QTimer wheelTestTimer;wheelTestTimer.setInterval(8);wheelTestTimer.setTimerType(Qt::PreciseTimer);
+    QElapsedTimer wheelTestClock;
+    QString wheelTestDevice;int wheelTestAxis=0;
+    double wheelTestForce=0;
+    auto stopWheelTest=[&](const QString &reason){
+        wheelTestTimer.stop();localTest.ReadStatus();localTest.Stop();
+        wheelTest->setText("Test selected wheel (1 second, max 1%, 20 Hz)");
+        const QString report=reason+"\n"+localTest.status+"\n"+localTest.driverState+
+            QString("\nAccepted bursts: %1 (not proof of physical vibration)").arg(localTest.bursts);
+        wheelTestStatus->setText(report);
+        const QString folder=QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+        QDir().mkpath(folder);
+        QFile file(QDir(folder).filePath("RigWheel_Test.txt"));
+        if(file.open(QIODevice::WriteOnly|QIODevice::Truncate))file.write(report.toUtf8());
+    };
+    QObject::connect(&wheelTestTimer,&QTimer::timeout,&dlg,[&]{
+        if(!dlg.isActiveWindow()){stopWheelTest("Stopped: settings lost focus");return;}
+        const auto &b=values[0];
+        auto *d=reader.Find(wheelTestDevice);
+        if(!d || !d->native || b.device!=wheelTestDevice || b.channel!=wheelTestAxis || wheelTestAxis>=d->Axes() ||
+           !AxisValid(b,0) || std::abs(RawAxisValue(b,0,d->Axis(wheelTestAxis))*b.wheelRange/2.0)>15){
+            stopWheelTest("Stopped: steering moved, changed or disconnected");return;
+        }
+        localTest.ReadStatus();
+        if(wheelTestClock.elapsed()>=1000){stopWheelTest("Test finished");return;}
+        if(!localTest.Play(d->native,wheelTestAxis,wheelTestForce,20)){stopWheelTest("Test failed");return;}
+        wheelTestStatus->setText(localTest.status+"\n"+localTest.driverState);
+    });
+    QObject::connect(wheelTest,&QPushButton::clicked,&dlg,[&]{
+        if(wheelTestTimer.isActive()){stopWheelTest("Manually stopped");return;}
+        if(tfEnable->isChecked()){wheelTestStatus->setText("Disable TRUEFORCE bridge and any competing FFB sender before testing.");return;}
+        const auto &b=values[0];auto *d=reader.Find(b.device);
+        if(!d || !d->native || !AxisValid(b,0) || b.channel<0 || b.channel>=d->Axes()){
+            wheelTestStatus->setText("Test unavailable: calibrated Classic SDL2 steering is required.");return;
+        }
+        if(std::abs(RawAxisValue(b,0,d->Axis(b.channel))*b.wheelRange/2.0)>15){
+            wheelTestStatus->setText("Center the wheel before testing.");return;
+        }
+        wheelTestForce=(std::min)(0.01,directCap->value()/100.0);
+        if(wheelTestForce<=0){wheelTestStatus->setText("Set a nonzero effect limit first.");return;}
+        if(QMessageBox::question(&dlg,"Low force wheel test","Stop other FFB applications and disable motion actuators. Keep hands clear of the wheel and stop if it pulls or resistance changes. Run a one-second low-force test?")!=QMessageBox::Yes)return;
+        localTest.Stop();localTest.fault=false;localTest.bursts=0;localTest.driverReportedPlaying=false;localTest.driverState="No effect started";
+        wheelTestDevice=b.device;wheelTestAxis=b.channel;wheelTestClock.start();
+        wheelTest->setText("Stop wheel test");wheelTestTimer.start();
+    });
+    QObject::connect(&dlg,&QDialog::finished,&dlg,[&](int){if(wheelTestTimer.isActive())stopWheelTest("Dialog closed");});
     auto *buttons=new QDialogButtonBox(QDialogButtonBox::Save|QDialogButtonBox::Cancel);
     if(inStream)buttons->button(QDialogButtonBox::Save)->setText("Save & return to game");
     outer->addWidget(buttons);
