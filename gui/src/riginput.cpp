@@ -557,7 +557,11 @@ bool RigInput::TrueforceBridgeEnabled(){
 }
 QString RigInput::MotionDiagnostics() const {return motion?motion->Diagnostics():QString("Motion unavailable");}
 QString RigInput::FeedbackDiagnostics() const {
-    if(direct)return direct->status;
+    if(direct){
+        auto *wheel=const_cast<RigInput *>(this)->Find(bindings[0].device);
+        const bool exports=wheel && wheel->native && wheel->native->api->CreateSine && wheel->native->api->PlaySine && wheel->native->api->CloseSine;
+        return direct->status+QString("\nFFB steering: %1 | DLL extension: %2 | armed %3").arg(wheel?wheel->name:QString("not found")).arg(exports?"yes":"no").arg(direct->liveArmed?"yes":"no");
+    }
     if(!tfEnabled)return "TRUEFORCE bridge disabled";
     return QString("TRUEFORCE UDP: %1 live packets | %2 test packets | helper: %3 | audio queued total %4 KB%5")
         .arg(tfPackets).arg(tfTestPackets).arg(tfAck.isValid() && tfAck.elapsed()<1000?(tfAudioOpen?"receiving / audio open":"receiving / audio stopped"):"no recent reply").arg(tfAudioBytes/1024)

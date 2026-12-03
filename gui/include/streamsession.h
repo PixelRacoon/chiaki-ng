@@ -198,6 +198,7 @@ class StreamSession : public QObject
 #if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
 		std::unique_ptr<RigInput> rig_input;
 		QTimer *rig_timer = nullptr;
+		QTimer *rig_diag_timer = nullptr;
 		bool rig_settings_suspended = false;
 		void ReloadRigInput();
 		void ToggleRigMotion(bool startOnly);

@@ -51,10 +51,47 @@ Item {
         }
         Timer { id: rigNoticeTimer; interval: 4500 }
     }
+    property bool rigDiagnosticsEnabled: false
+    property string rigDiagnosticsText: "Rig diagnostics - waiting for session"
+    function toggleRigDiagnostics() {
+        rigDiagnosticsEnabled = !rigDiagnosticsEnabled;
+        updateSeparateMenuGeometry();
+        Chiaki.window.requestOverlayUpdate();
+    }
+    Timer {
+        interval: 250
+        repeat: true
+        running: view.rigDiagnosticsEnabled && !!Chiaki.session
+        triggeredOnStart: true
+        onTriggered: {
+            view.rigDiagnosticsText = Chiaki.session ? Chiaki.session.RigHapticDiagnostics() : "No session";
+            if (!view.useSeparateMenuWindow)
+                Chiaki.window.requestOverlayUpdate();
+        }
+    }
+    Window {
+        id: rigDiagnosticsWindow
+        transientParent: view.hostWindow
+        flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus | Qt.WindowTransparentForInput
+        color: "#ed202020"
+        modality: Qt.NonModal
+        visible: view.rigDiagnosticsEnabled && view.useSeparateMenuWindow && !!Chiaki.session && !view.sessionLoading
+        x: view.separateStatsX + 16
+        y: view.separateStatsY + 16
+        width: Math.min(Math.max(320, view.width-32), diagnosticWindowText.implicitWidth+24)
+        height: diagnosticWindowText.implicitHeight+24
+        Text {
+            id: diagnosticWindowText
+            anchors.centerIn: parent
+            color: "white"
+            font.pixelSize: 15
+            text: view.rigDiagnosticsText
+        }
+    }
     Rectangle {
         id: rigDiagnostics
         z: 1001
-        visible: false
+        visible: view.rigDiagnosticsEnabled && !view.useSeparateMenuWindow && !!Chiaki.session
         anchors.left: parent.left
         anchors.top: parent.top
         anchors.margins: 16
@@ -66,22 +103,16 @@ Item {
             id: diagnosticsText
             anchors.centerIn: parent
             color: "white"
-            text: ""
-        }
-        Timer {
-            interval: 250
-            repeat: true
-            running: rigDiagnostics.visible && !!Chiaki.session
-            triggeredOnStart: true
-            onTriggered: diagnosticsText.text = Chiaki.session ? Chiaki.session.RigHapticDiagnostics() : ""
+            text: view.rigDiagnosticsText
         }
     }
     Connections {
         target: Chiaki.session
-        function onRigDiagnosticsToggled() { rigDiagnostics.visible = !rigDiagnostics.visible; }
+        function onRigDiagnosticsToggled() { view.toggleRigDiagnostics(); }
         function onRigStatusMessage(message) {
             rigNoticeText.text = message;
             rigNoticeTimer.restart();
+            Chiaki.window.requestOverlayUpdate();
         }
     }
 
@@ -855,6 +886,18 @@ Item {
                 enabled: rigSettingsButton.enabled
                 onClicked: { menuController.close(); rigMotionTimer.queueStart(); }
                 KeyNavigation.left: rigSettingsButton
+                KeyNavigation.right: rigDiagButton
+                Keys.onReturnPressed: clicked()
+                Keys.onEscapePressed: menuController.close()
+            }
+            ToolButton {
+                id: rigDiagButton
+                text: view.rigDiagnosticsEnabled ? "Hide Rig Live" : "Rig Live (F10)"
+                padding: 10
+                visible: rigSettingsButton.visible
+                enabled: rigSettingsButton.enabled
+                onClicked: { view.toggleRigDiagnostics(); menuController.close(); }
+                KeyNavigation.left: rigMotionButton
                 Keys.onReturnPressed: clicked()
                 Keys.onEscapePressed: menuController.close()
             }
@@ -1014,6 +1057,7 @@ Item {
             rigSettingsTimer.restart();
         }
         onRigMotionRequested: { menuController.close(); rigMotionTimer.queueStart(); }
+        onRigDiagnosticsRequested: { view.toggleRigDiagnostics(); menuController.close(); }
         onMainViewRequested: root.showMainView()
         onCloseAnimationFinished: {
             if (view.hostWindow)

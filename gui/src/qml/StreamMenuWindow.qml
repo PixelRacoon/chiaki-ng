@@ -17,6 +17,7 @@ Window {
     signal placeboSettingsRequested()
     signal rigSettingsRequested()
     signal rigMotionRequested()
+    signal rigDiagnosticsRequested()
     signal mainViewRequested()
     signal closeAnimationFinished()
 
@@ -363,6 +364,18 @@ Window {
                 enabled: rigSettingsButton.enabled
                 onClicked: streamMenuWindow.rigMotionRequested()
                 KeyNavigation.left: rigSettingsButton
+                KeyNavigation.right: rigDiagButton
+                Keys.onReturnPressed: clicked()
+                Keys.onEscapePressed: streamMenuWindow.closeRequested()
+            }
+            ToolButton {
+                id: rigDiagButton
+                text: "Rig Live (F10)"
+                padding: 10
+                visible: rigSettingsButton.visible
+                enabled: rigSettingsButton.enabled
+                onClicked: streamMenuWindow.rigDiagnosticsRequested()
+                KeyNavigation.left: rigMotionButton
                 Keys.onReturnPressed: clicked()
                 Keys.onEscapePressed: streamMenuWindow.closeRequested()
             }

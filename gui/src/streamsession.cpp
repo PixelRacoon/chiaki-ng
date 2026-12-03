@@ -17,6 +17,11 @@
 #include <QKeyEvent>
 #include <QGuiApplication>
 #include <QMutexLocker>
+#include <QFile>
+#include <QFileInfo>
+#include <QDir>
+#include <QStandardPaths>
+#include <QDateTime>
 #include <QtMath>
 #include <atomic>
 
@@ -478,6 +483,10 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 	chiaki_connect_info.enable_keyboard = false;
 	chiaki_connect_info.enable_idr_on_fec_failure = connect_info.enable_idr_on_fec_failure;
 	chiaki_connect_info.enable_dualsense = connect_info.enable_dualsense;
+#if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
+    // Negotiate PS5 haptics even when no physical DualSense audio endpoint exists.
+    if(chiaki_connect_info.ps5)chiaki_connect_info.enable_dualsense=true;
+#endif
 	chiaki_connect_info.packet_loss_max = connect_info.packet_loss_max;
 	chiaki_connect_info.auto_regist = connect_info.auto_regist;
 	chiaki_connect_info.audio_video_disabled = connect_info.audio_video_disabled;
@@ -567,7 +576,7 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 	chiaki_audio_header_set(&audio_header, 2, 16, MICROPHONE_SAMPLES * 100, MICROPHONE_SAMPLES);
 	chiaki_opus_encoder_header(&audio_header, &opus_encoder, &session);
 
-	if (connect_info.enable_dualsense)
+	if (chiaki_connect_info.enable_dualsense)
 	{
 		ChiakiAudioSink haptics_sink = {};
 		haptics_sink.user = this;
@@ -724,7 +733,7 @@ void StreamSession::ReloadRigInput()
     if(rig_timer)rig_timer->stop();
     rig_input.reset();
     rig_feedback_status.clear();rig_motion_status.clear();
-    rig_haptics.Clear();
+    // Keep received packet counters across settings changes; stale samples already expire.
     if((!RigInput::Enabled() && !RigMotion::Enabled() && !RigInput::TrueforceBridgeEnabled() && !RigInput::DirectFeedbackEnabled()) || rig_settings_suspended)return;
     rig_input=std::make_unique<RigInput>();
     if(!rig_timer) {
@@ -746,6 +755,17 @@ void StreamSession::ReloadRigInput()
         });
     }
     rig_timer->start(8);
+    if(!rig_diag_timer){
+        rig_diag_timer=new QTimer(this);
+        connect(rig_diag_timer,&QTimer::timeout,this,[this]{
+            if(!connected)return;
+            const QString path=QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).filePath("RigHaptics_Live.txt");
+            QDir().mkpath(QFileInfo(path).absolutePath());
+            QFile f(path);
+            if(f.open(QIODevice::WriteOnly|QIODevice::Truncate))f.write((QDateTime::currentDateTime().toString(Qt::ISODate)+"\n"+RigHapticDiagnostics()+"\n").toUtf8());
+        });
+        rig_diag_timer->start(1000);
+    }
 }
 void StreamSession::ToggleRigMotion(bool startOnly)
 {
@@ -768,7 +788,6 @@ void StreamSession::SuspendRigSettings()
         rig_input->StopFeedback();
         rig_input.reset();
     }
-    rig_haptics.Clear();
     SendFeedbackState();
 }
 void StreamSession::ResumeRigSettings()
@@ -1038,7 +1057,9 @@ QString StreamSession::RigHapticDiagnostics()
         .arg(raw.pcmPackets).arg(raw.pcmRms*100,0,'f',2).arg(raw.peakPcm*100,0,'f',1)
         .arg(band.fresh?QString::number(band.peakHz,'f',0):QString("-"))
         .arg(raw.rumbleEvents).arg(int(raw.left)).arg(int(raw.right)).arg(raw.rumbleFresh?"yes":"no")
-        .arg(rig_input?rig_input->FeedbackDiagnostics()+"\n"+rig_input->MotionDiagnostics():QString("Rig sender inactive"));
+        .arg(rig_input?rig_input->FeedbackDiagnostics()+"\n"+rig_input->MotionDiagnostics():QString("Rig sender inactive"))
+        +QString("\nConnected %1 | input block %2 | focus %3 | rig timer %4")
+        .arg(connected?"yes":"no").arg(input_block).arg(QGuiApplication::applicationState()==Qt::ApplicationActive?"yes":"no").arg(rig_timer && rig_timer->isActive()?"on":"off");
 #else
     return {};
 #endif
