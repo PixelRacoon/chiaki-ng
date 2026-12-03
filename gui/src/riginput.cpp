@@ -351,7 +351,7 @@ bool RigInput::IsReservedDevice(int index)
 }
 RigInput::RigInput(bool preview) : bindings(Load()), motion(std::make_unique<RigMotion>())
 {
-    if(preview || std::any_of(bindings.begin(),bindings.end(),[](const Binding &b){return b.device.startsWith("CLASSIC:");}))
+    if(preview || DirectFeedbackEnabled() || std::any_of(bindings.begin(),bindings.end(),[](const Binding &b){return b.device.startsWith("CLASSIC:");}))
         native=std::make_unique<NativeRigContext>();
     inputEnabled=Enabled();
     if(!preview && RigShaker::Enabled())shaker=std::make_unique<RigShaker>();
@@ -364,6 +364,8 @@ RigInput::RigInput(bool preview) : bindings(Load()), motion(std::make_unique<Rig
         directLimit=std::isfinite(savedLimit)?std::clamp(savedLimit,0.0,5.0):1.0;
         directBoost=std::clamp(s.value("RigDirectFeedbackV1/boost",4).toInt(),1,20);
         directHz=std::clamp(s.value("RigDirectFeedbackV1/hz",50).toInt(),20,80);
+        directDevice=s.value("RigDirectFeedbackV1/device").toString();
+        directAxis=std::clamp(s.value("RigDirectFeedbackV1/axis",0).toInt(),0,15);
     }
     Refresh(true);Sample();
 }
@@ -424,6 +426,15 @@ RigInput::Device *RigInput::Find(const QString &key)
         found = &d;
     }
     return found;
+}
+RigInput::Device *RigInput::FindFeedbackWheel(){
+    const QString key=directDevice.isEmpty()?bindings[0].device:directDevice;
+    auto *d=Find(key);
+    return d && d->native && FeedbackAxis()>=0 && FeedbackAxis()<d->Axes()?d:nullptr;
+}
+int RigInput::FeedbackAxis() const {return directDevice.isEmpty()?bindings[0].channel:directAxis;}
+bool RigInput::FeedbackCentered(Device *d,int axis,int range){
+    return d && d->native && axis>=0 && axis<d->Axes() && std::abs(double(d->Axis(axis))/32768.0*std::clamp(range,180,2160)/2.0)<=15;
 }
 bool RigInput::AxisValid(const Binding &b, int row)
 {
@@ -584,10 +595,10 @@ void RigInput::StopShaker(){shaker.reset();}
 bool RigInput::ShakerEnabled(){return RigShaker::Enabled();}
 QString RigInput::FeedbackDiagnostics() const {
     if(direct){
-        auto *wheel=const_cast<RigInput *>(this)->Find(bindings[0].device);
+        auto *wheel=const_cast<RigInput *>(this)->FindFeedbackWheel();
         const bool exports=wheel && wheel->native && wheel->native->api->CreateSine && wheel->native->api->PlaySine && wheel->native->api->CloseSine;
         direct->ReadStatus();
-        return direct->status+QString("\nFFB steering: %1 | DLL extension: %2 | armed %3 | bursts %4\n%5").arg(wheel?wheel->name:QString("not found")).arg(exports?"yes":"no").arg(direct->liveArmed?"yes":"no").arg(direct->bursts).arg(direct->driverState);
+        return direct->status+QString("\nFFB output: %1 | DLL extension: %2 | armed %3 | bursts %4\n%5").arg(wheel?wheel->name:QString("not configured / unavailable")).arg(exports?"yes":"no").arg(direct->liveArmed?"yes":"no").arg(direct->bursts).arg(direct->driverState);
     }
     if(!tfEnabled)return "TRUEFORCE bridge disabled";
     return QString("TRUEFORCE UDP: %1 live packets | %2 test packets | helper: %3 | audio queued total %4 KB%5")
@@ -598,9 +609,9 @@ QString RigInput::ToggleDirectFeedback(){
     if(!direct)return "Enable DirectInput balanced sine in F8 first";
     if(direct->fault)return direct->status;
     if(direct->liveArmed || direct->test.isValid()){direct->Stop();direct->status="Direct FFB disarmed";return direct->status;}
-    auto *wheel=Find(bindings[0].device);
-    if(!wheel || !wheel->native || !AxisValid(bindings[0],0) || !(motionReadyMask&1) || std::abs(motionSteer)>15)
-        return "Direct FFB: center the calibrated Classic SDL2 steering wheel first";
+    auto *wheel=FindFeedbackWheel();
+    if(!wheel || !AxisValid(bindings[0],0) || !(motionReadyMask&1) || std::abs(motionSteer)>15 || !FeedbackCentered(wheel,FeedbackAxis(),bindings[0].wheelRange))
+        return direct->status="Direct FFB: select independent Classic SDL2 output in F8 and center both steering readings";
     if(directLimit<=0)return "Set a nonzero Direct FFB limit first";
     direct->liveArmed=true;direct->status="Direct FFB armed - waiting for PS5 haptics";return direct->status;
 }
@@ -631,16 +642,16 @@ QString RigInput::UpdateFeedback(RigHapticSignal &signal,bool active)
         if(!active){StopFeedback();return direct->status;}
         if(direct->fault)return direct->status;
         if(!direct->liveArmed && !direct->test.isValid())return direct->status;
-        auto *wheel=Find(bindings[0].device);
-        if(!wheel || !wheel->native || !AxisValid(bindings[0],0) || !(motionReadyMask&1)){
-            direct->Stop();direct->status="Direct FFB: assign calibrated steering [Classic SDL2], center wheel first";return direct->status;
+        auto *wheel=FindFeedbackWheel();
+        if(!wheel || !AxisValid(bindings[0],0) || !(motionReadyMask&1)){
+            direct->Stop();direct->status="Direct FFB: selected output or calibrated steering unavailable";return direct->status;
         }
         // Stop on any large steering deflection during the deliberately low-frequency test.
         if(direct->test.isValid()){
-            if(direct->test.elapsed()>=1000 || std::abs(motionSteer)>15){
+            if(direct->test.elapsed()>=1000 || std::abs(motionSteer)>15 || !FeedbackCentered(wheel,FeedbackAxis(),bindings[0].wheelRange)){
                 direct->Stop();direct->status="Direct FFB test finished / stopped - Shift+F10 to arm";return direct->status;
             }
-            direct->Play(wheel->native,bindings[0].channel,(std::min)(0.005,directLimit/100.0),5);
+            direct->Play(wheel->native,FeedbackAxis(),(std::min)(0.005,directLimit/100.0),5);
             return direct->status;
         }
         const auto raw=signal.Snapshot();
@@ -651,7 +662,7 @@ QString RigInput::UpdateFeedback(RigHapticSignal &signal,bool active)
             if(!direct->burst.isValid() || direct->burst.elapsed()>=direct->duration){
                 direct->status="Direct FFB armed - waiting for PS5 haptics";
             }
-        } else direct->Play(wheel->native,bindings[0].channel,fraction,directHz);
+        } else direct->Play(wheel->native,FeedbackAxis(),fraction,directHz);
         return direct->status;
     }
     if(!tfEnabled || !active){
@@ -742,6 +753,19 @@ void RigInput::Configure(bool inStream,QWindow *parent)
     directEnable->setChecked(DirectFeedbackEnabled());
     ffbLayout->addWidget(directEnable);
     QSettings directSettings("Chiaki","ChiakiRig");
+    auto *ffbDevice=new QComboBox;
+    auto *ffbAxis=new QSpinBox;ffbAxis->setRange(0,15);ffbAxis->setValue(directSettings.value("RigDirectFeedbackV1/axis",0).toInt());
+    auto *ffbTarget=new QHBoxLayout;ffbTarget->addWidget(new QLabel("Independent FFB device"));ffbTarget->addWidget(ffbDevice,1);ffbTarget->addWidget(new QLabel("Force axis"));ffbTarget->addWidget(ffbAxis);ffbLayout->addLayout(ffbTarget);
+    auto fillFfbDevices=[&](const QString &wanted){
+        ffbDevice->clear();ffbDevice->addItem("Select Classic SDL2 wheel...",QString());
+        QSet<QString> seen;
+        for(const auto &d:reader.devices)if(d.native && d.Attached() && !seen.contains(d.key)){
+            seen.insert(d.key);ffbDevice->addItem(d.name,d.key);
+        }
+        if(!wanted.isEmpty() && ffbDevice->findData(wanted)<0)ffbDevice->addItem(wanted+" (unavailable)",wanted);
+        ffbDevice->setCurrentIndex((std::max)(0,ffbDevice->findData(wanted)));
+    };
+    fillFfbDevices(directSettings.value("RigDirectFeedbackV1/device",values[0].device.startsWith("CLASSIC:")?values[0].device:QString()).toString());
     auto *directRow=new QHBoxLayout;
     auto *directCap=new QDoubleSpinBox;directCap->setRange(0,5);directCap->setDecimals(1);directCap->setSingleStep(0.5);directCap->setSuffix(" %");
     directCap->setValue(directSettings.value("RigDirectFeedbackV1/limit",1.0).toDouble());
@@ -751,10 +775,10 @@ void RigInput::Configure(bool inStream,QWindow *parent)
     directRow->addWidget(new QLabel("Input gain"));directRow->addWidget(directGain);
     directRow->addWidget(new QLabel("Vibration"));directRow->addWidget(directFreq);
     ffbLayout->addLayout(directRow);
-    auto *directHint=new QLabel("Use the calibrated [Classic SDL2] steering device and the new bundled DLL. Ctrl+F10 in the focused stream: low-force 5 Hz test. Shift+F10 arms/disarms live FFB; test or focus loss disarms it. No global gain, autocenter, reset or stop-all commands in this output. Driver behavior is not guaranteed. Stop immediately if the wheel pulls or changes resistance. Do not use competing FFB apps.");
+    auto *directHint=new QLabel("Choose the independent [Classic SDL2] FFB device above (RS50 normally axis 0). Keep your existing steering/pedal input assignments. Use the complete bundled DLL. Ctrl+F10 in the focused stream: low-force 5 Hz test. Shift+F10 arms/disarms live FFB; test or focus loss disarms it. No global gain, autocenter, reset or stop-all commands in this output. Driver behavior is not guaranteed. Stop immediately if the wheel pulls or changes resistance. Do not use competing FFB apps.");
     directHint->setWordWrap(true);ffbLayout->addWidget(directHint);
     auto *wheelTest=new QPushButton("Test selected wheel (1 second, max 1%, 20 Hz)");ffbLayout->addWidget(wheelTest);
-    auto *wheelTestStatus=new QLabel("Test independent of PS5 and stream hotkeys. Select Classic SDL2 steering first.");
+    auto *wheelTestStatus=new QLabel("Test independent of PS5 and stream hotkeys. Select the dedicated Classic SDL2 FFB device above.");
     wheelTestStatus->setWordWrap(true);wheelTestStatus->setTextInteractionFlags(Qt::TextSelectableByMouse);ffbLayout->addWidget(wheelTestStatus);
     auto *tfEnable=new QCheckBox("Forward original PS5 haptics to TRUEFORCE audio helper");
     tfEnable->setChecked(!directEnable->isChecked() && TrueforceBridgeEnabled());
@@ -787,6 +811,7 @@ void RigInput::Configure(bool inStream,QWindow *parent)
     outer->addWidget(instructions);
     auto *refresh=new QPushButton("Refresh USB devices");
     outer->addWidget(refresh);
+    QObject::connect(refresh,&QPushButton::clicked,&dlg,[&]{reader.Refresh(true);fillFfbDevices(ffbDevice->currentData().toString());});
     auto *monitor=new QLabel;
     monitor->setWordWrap(true);
     monitor->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -1097,8 +1122,9 @@ void RigInput::Configure(bool inStream,QWindow *parent)
         if(!dlg.isActiveWindow()){stopWheelTest("Stopped: settings lost focus");return;}
         const auto &b=values[0];
         auto *d=reader.Find(wheelTestDevice);
-        if(!d || !d->native || b.device!=wheelTestDevice || b.channel!=wheelTestAxis || wheelTestAxis>=d->Axes() ||
-           !AxisValid(b,0) || std::abs(RawAxisValue(b,0,d->Axis(wheelTestAxis))*b.wheelRange/2.0)>15){
+        auto *input=reader.Find(b.device);
+        if(ffbDevice->currentData().toString()!=wheelTestDevice || ffbAxis->value()!=wheelTestAxis || !FeedbackCentered(d,wheelTestAxis,b.wheelRange) ||
+           !input || !AxisValid(b,0) || b.channel<0 || b.channel>=input->Axes() || std::abs(RawAxisValue(b,0,input->Axis(b.channel))*b.wheelRange/2.0)>15){
             stopWheelTest("Stopped: steering moved, changed or disconnected");return;
         }
         localTest.ReadStatus();
@@ -1109,18 +1135,18 @@ void RigInput::Configure(bool inStream,QWindow *parent)
     QObject::connect(wheelTest,&QPushButton::clicked,&dlg,[&]{
         if(wheelTestTimer.isActive()){stopWheelTest("Manually stopped");return;}
         if(tfEnable->isChecked()){wheelTestStatus->setText("Disable TRUEFORCE bridge and any competing FFB sender before testing.");return;}
-        const auto &b=values[0];auto *d=reader.Find(b.device);
-        if(!d || !d->native || !AxisValid(b,0) || b.channel<0 || b.channel>=d->Axes()){
-            wheelTestStatus->setText("Test unavailable: calibrated Classic SDL2 steering is required.");return;
+        const auto &b=values[0];auto *input=reader.Find(b.device);auto *d=reader.Find(ffbDevice->currentData().toString());
+        if(!d || !d->native || ffbAxis->value()>=d->Axes() || !input || !AxisValid(b,0) || b.channel<0 || b.channel>=input->Axes()){
+            wheelTestStatus->setText("Test unavailable: choose Classic SDL2 FFB output and retain a calibrated steering input.");return;
         }
-        if(std::abs(RawAxisValue(b,0,d->Axis(b.channel))*b.wheelRange/2.0)>15){
+        if(!FeedbackCentered(d,ffbAxis->value(),b.wheelRange) || std::abs(RawAxisValue(b,0,input->Axis(b.channel))*b.wheelRange/2.0)>15){
             wheelTestStatus->setText("Center the wheel before testing.");return;
         }
         wheelTestForce=(std::min)(0.01,directCap->value()/100.0);
         if(wheelTestForce<=0){wheelTestStatus->setText("Set a nonzero effect limit first.");return;}
         if(QMessageBox::question(&dlg,"Low force wheel test","Stop other FFB applications and disable motion actuators. Keep hands clear of the wheel and stop if it pulls or resistance changes. Run a one-second low-force test?")!=QMessageBox::Yes)return;
         localTest.Stop();localTest.fault=false;localTest.bursts=0;localTest.driverReportedPlaying=false;localTest.driverState="No effect started";
-        wheelTestDevice=b.device;wheelTestAxis=b.channel;wheelTestClock.start();
+        wheelTestDevice=ffbDevice->currentData().toString();wheelTestAxis=ffbAxis->value();wheelTestClock.start();
         wheelTest->setText("Stop wheel test");wheelTestTimer.start();
     });
     QObject::connect(&dlg,&QDialog::finished,&dlg,[&](int){if(wheelTestTimer.isActive())stopWheelTest("Dialog closed");});
@@ -1128,6 +1154,9 @@ void RigInput::Configure(bool inStream,QWindow *parent)
     if(inStream)buttons->button(QDialogButtonBox::Save)->setText("Save & return to game");
     outer->addWidget(buttons);
     QObject::connect(buttons,&QDialogButtonBox::accepted,&dlg,[&]{
+        if(directEnable->isChecked() && ffbDevice->currentData().toString().isEmpty()){
+            QMessageBox::warning(&dlg,"FFB output","Choose the independent Classic SDL2 FFB device, or disable DirectInput vibration.");return;
+        }
         if(enabled->isChecked()) {
             QStringList invalid;
             int valid=0;
@@ -1150,6 +1179,8 @@ void RigInput::Configure(bool inStream,QWindow *parent)
         ffbSettings.setValue("RigDirectFeedbackV1/limit",directCap->value());
         ffbSettings.setValue("RigDirectFeedbackV1/boost",directGain->value());
         ffbSettings.setValue("RigDirectFeedbackV1/hz",directFreq->value());
+        ffbSettings.setValue("RigDirectFeedbackV1/device",ffbDevice->currentData().toString());
+        ffbSettings.setValue("RigDirectFeedbackV1/axis",ffbAxis->value());
         ffbSettings.setValue("RigTrueforceBridgeV1/enabled",tfEnable->isChecked());
         ffbSettings.sync();
         QMetaObject::invokeMethod(ControllerManager::GetInstance(),"UpdateAvailableControllers",Qt::DirectConnection);

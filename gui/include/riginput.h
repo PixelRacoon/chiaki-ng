@@ -74,6 +74,9 @@ private:
     static QString DeviceKey(int index);
     void Refresh(bool force = false);
     Device *Find(const QString &key);
+    Device *FindFeedbackWheel();
+    int FeedbackAxis() const;
+    static bool FeedbackCentered(Device *d,int axis,int range);
     void Sample();
     static bool AxisValid(const Binding &b, int row);
     static double RawAxisValue(const Binding &b, int row, int raw);
@@ -90,7 +93,8 @@ private:
     bool inputEnabled=false,tfEnabled=false,tfSending=false,directEnabled=false;
     std::unique_ptr<RigDirectFeedback> direct;
     double directLimit=1;
-    int directBoost=4,directHz=50;
+    int directBoost=4,directHz=50,directAxis=0;
+    QString directDevice;
     QUdpSocket tfSocket;
     QElapsedTimer tfLast,tfAck,tfTest;
     int tfTestSamples=0;

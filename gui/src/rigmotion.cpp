@@ -71,6 +71,7 @@ RigMotionConfig loadConfig(){
         if(std::isfinite(v))c.*item.member=std::clamp(v,item.lo,item.hi);
     }
     c.randomRoad=s.value(key("road"),false).toBool();
+    c.heaveEnabled=s.value(key("heaveEnabled"),true).toBool();
     c.rumbleTrigger=s.value(key("rumble"),false).toBool();
     c.pedalWashout=s.value(key("pedalWashout"),true).toBool();
     c.allFrequencies=s.value(key("allFrequencies"),true).toBool();
@@ -189,7 +190,7 @@ RigMotion::~RigMotion(){Stop();}
 QString RigMotion::Diagnostics() const {
     if(!enabled)return "Motion disabled in settings";
     if(!armed)return "Motion not armed: "+status;
-    const QString source=lastSource==2?"Classic rumble":lastSource==1?"PCM":"none";
+    const QString source=!config.heaveEnabled?"MASTER OFF":!config.rumbleTrigger?"Rumble disabled":lastSource==2?"Classic rumble":lastSource==1?"PCM":"none";
     return QString("Heave source: %1 | level %2% | band %3% | trigger %4\nHeave sent: %5 m/s2 | peak %6 | haptic peak %7 | limit %8")
         .arg(source).arg(lastLevel*100,0,'f',2).arg(lastShare*100,0,'f',1)
         .arg(!config.rumbleTrigger?"disabled":lastTrigger?"ON":"off")
@@ -255,8 +256,11 @@ QString RigMotion::Tick(bool active,double steer,double gas,double brake,RigHapt
         (!fresh || level<config.threshold || share*100<config.bandShare);
     if(useClassic){level=raw.rumbleLevel;share=1;fresh=true;}
     lastSource=useClassic?2:(fresh?1:0);lastLevel=level;lastShare=share;
-    lastTrigger=config.rumbleTrigger && fresh && level>=config.threshold && share*100>=config.bandShare;
+    lastTrigger=config.heaveEnabled && config.rumbleTrigger && fresh && level>=config.threshold && share*100>=config.bandShare;
     auto v=core.Step(config,steer,gas,brake,fresh,level,share,dt);
+    // Final wire-level guard: no vertical motion escapes the disabled master.
+    if(!config.heaveEnabled){v.heave=v.road=v.impact=0;}
+    else if(!config.rumbleTrigger){v.impact=0;v.heave=config.randomRoad?std::clamp(v.road,-config.heaveLimit,config.heaveLimit):0;}
     Send(v,true);
     if(csv.isOpen()) {
         const double values[]={elapsed.elapsed()/1000.0,steer,gas,brake,v.pitch,v.roll,v.road,v.impact,v.heave,v.drive,band.peakHz,band.rms,band.fraction,band.totalRms,double(raw.pcmPackets),double(raw.rumbleEvents),raw.rumbleLevel,useClassic?2.0:(fresh?1.0:0.0),level};
@@ -366,7 +370,8 @@ void RigMotion::Configure(QWidget *parent){
     });
     auto *scroll=new QScrollArea;scroll->setWidgetResizable(true);outer->addWidget(scroll,1);
     auto *body=new QWidget;scroll->setWidget(body);auto *form=new QFormLayout(body);
-    auto *road=new QCheckBox("Enable random road heave");road->setChecked(c.randomRoad);form->addRow(road);
+    auto *heaveMaster=new QCheckBox("Enable ALL vertical motion / Heave (off = exactly zero)");heaveMaster->setChecked(c.heaveEnabled);form->addRow(heaveMaster);
+    auto *road=new QCheckBox("Enable synthetic random road heave (independent of PS5)");road->setChecked(c.randomRoad);form->addRow(road);
     auto *rumble=new QCheckBox("Enable PS5 haptic / rumble heave");rumble->setChecked(c.rumbleTrigger);form->addRow(rumble);
     auto *wash=new QCheckBox("Pedals return to center while held (washout)");wash->setChecked(c.pedalWashout);form->addRow(wash);
     auto *continuous=new QCheckBox("Continuous haptic heave (otherwise isolated impacts)");continuous->setChecked(c.continuousRumble);form->addRow(continuous);
@@ -374,7 +379,9 @@ void RigMotion::Configure(QWidget *parent){
     auto *fallback=new QCheckBox("Also use classic PS5 rumble events (amplitude only)");fallback->setChecked(c.classicRumble);form->addRow(fallback);
     auto *hint=new QLabel("F10 / Rig Live shows received and sent data. Start with all frequencies enabled to rule out filtering. Direct heave bypasses PS5 and filters; rumble test exercises the current rumble settings with synthetic events. Tests are limited to 0.3 m/s2 or your lower configured limit.");hint->setWordWrap(true);form->addRow(hint);
     auto *quickRumble=new QPushButton("Enable unfiltered PS5 rumble (keep safety limits)");form->addRow(quickRumble);
-    QObject::connect(quickRumble,&QPushButton::clicked,&dlg,[&]{rumble->setChecked(true);all->setChecked(true);fallback->setChecked(true);continuous->setChecked(true);road->setChecked(false);});
+    auto *onlyAxes=new QPushButton("Disable ALL Heave - keep steering and pedals");form->addRow(onlyAxes);
+    QObject::connect(onlyAxes,&QPushButton::clicked,&dlg,[&]{heaveMaster->setChecked(false);road->setChecked(false);rumble->setChecked(false);});
+    QObject::connect(quickRumble,&QPushButton::clicked,&dlg,[&]{heaveMaster->setChecked(true);rumble->setChecked(true);all->setChecked(true);fallback->setChecked(true);continuous->setChecked(true);road->setChecked(false);});
     auto startHeaveTest=[&](int mode){
         if(probeTimer.isActive()){stopProbe();probeStatus->setText("Test stopped.");return;}
         if(mode==2 && (!rumble->isChecked() || !fallback->isChecked())){
@@ -385,7 +392,7 @@ void RigMotion::Configure(QWidget *parent){
         if(!probe.contract.fields || !RegisterLink(probe.contract.path)){probeStatus->setText("Profile not ready: "+setupStatus);return;}
         testAmplitude=(std::min)(0.3,c.heaveLimit);
         if(testAmplitude<=0){probeStatus->setText("Combined heave hard limit is zero.");return;}
-        probeMode=mode;probe.config=c;probe.config.randomRoad=false;
+        probeMode=mode;probe.config=c;probe.config.randomRoad=false;probe.config.heaveEnabled=true; // explicit test bypasses master
         probe.config.rumbleTrigger=rumble->isChecked();probe.config.classicRumble=fallback->isChecked();
         probe.config.continuousRumble=continuous->isChecked();probe.config.allFrequencies=all->isChecked();
         probe.config.heaveLimit=testAmplitude;probe.config.impactMax=(std::min)(c.impactMax,testAmplitude);
@@ -419,6 +426,7 @@ void RigMotion::Configure(QWidget *parent){
     if(result==QDialog::Accepted){
         s.setValue(key("enabled"),enable->isChecked());
         s.remove(key("profile"));
+        s.setValue(key("heaveEnabled"),heaveMaster->isChecked());
         s.setValue(key("road"),road->isChecked());s.setValue(key("rumble"),rumble->isChecked());s.setValue(key("log"),log->isChecked());
         s.setValue(key("pedalWashout"),wash->isChecked());s.setValue(key("continuousRumble"),continuous->isChecked());
         s.setValue(key("allFrequencies"),all->isChecked());s.setValue(key("classicRumble"),fallback->isChecked());

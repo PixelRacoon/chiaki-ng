@@ -14,7 +14,7 @@ struct RigMotionConfig {
     double delay=5, ramp=5, roadMax=0.25, roadInterval=180;
     double lowHz=50, highHz=150, threshold=0.005, bandShare=15;
     double impactMax=0.6, cooldown=300, impactMs=240, heaveLimit=0.8;
-    bool randomRoad=false, rumbleTrigger=false;
+    bool randomRoad=false, rumbleTrigger=false, heaveEnabled=true;
 };
 struct RigMotionValues {double pitch=0,roll=0,heave=0,road=0,impact=0,drive=0;};
 class RigMotionCore {
@@ -68,9 +68,11 @@ public:
         const double pulse=c.rumbleTrigger && t<1?maxImpact*std::sin(2*3.141592653589793*t)*std::sin(3.141592653589793*t):0;
         const double target=c.continuousRumble?maxImpact*rumbleEnvelope*std::sin(phase):pulse;
         impactFiltered=smooth(impactFiltered,target,c.impactSmooth,dt);
+        if(!c.rumbleTrigger || !c.heaveEnabled){rumbleEnvelope=impactFiltered=0;above=false;pulseAge=100;}
         v.impact=bound(impactFiltered,-maxImpact,maxImpact);
+        if(!c.randomRoad || !c.heaveEnabled){v.road=roadTarget=roadAge=0;}
         const double limit=bound(c.heaveLimit,0,2.0);
-        v.heave=bound(v.road+v.impact,-limit,limit);
+        v.heave=c.heaveEnabled?bound(v.road+v.impact,-limit,limit):0;
         return v;
     }
     static bool SelfTest() {
@@ -89,6 +91,12 @@ public:
         axes.Reset();
         for(int i=0;i<200;++i){br=axes.Step(a,0,0,1,false,0,0,0.02);brakePeak=(std::max)(brakePeak,-br.pitch);}
         if(gasPeak<0.5 || brakePeak<1 || std::abs(g.pitch)>0.02 || std::abs(br.pitch)>0.06)return false;
+        // A disabled haptic source must be exactly zero even during decay.
+        c.rumbleTrigger=false;
+        for(int i=0;i<20;++i){auto muted=m.Step(c,0,1,0,true,1,1,0.02);if(muted.impact!=0)return false;}
+        c.heaveEnabled=false;
+        for(int i=0;i<20;++i){auto muted=m.Step(c,0,1,0,true,1,1,0.02);if(muted.heave!=0 || muted.impact!=0 || muted.road!=0)return false;}
+        c.heaveEnabled=true;c.rumbleTrigger=true;
         m.Reset();auto v=m.Step(c,0,0,0,false,0,0,0.02);
         return maxRoad>0 && maxRoad<=c.roadMax && maxImpact>0 && maxImpact<=c.impactMax && v.heave==0 && v.pitch==0;
     }
