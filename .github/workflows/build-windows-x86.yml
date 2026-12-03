@@ -317,6 +317,31 @@ jobs:
           cmake --build build --config Release --target chiaki
           if ($LASTEXITCODE -ne 0) { throw "Chiaki build failed: $LASTEXITCODE" }
 
+      - name: Build pinned Classic SDL2 with isolated DirectInput effect
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git clone --depth 1 --branch release-2.30.0 https://github.com/libsdl-org/SDL.git rig-sdl-source
+          if ($LASTEXITCODE -ne 0) { throw 'SDL2 source clone failed' }
+          $commit = git -C rig-sdl-source rev-parse HEAD
+          if ($commit -ne '859844eae358447be8d66e6da59b6fb3df0ed778') { throw 'Unexpected SDL2 source revision' }
+          $file = 'rig-sdl-source/src/joystick/windows/SDL_dinputjoystick.c'
+          $source = Get-Content -LiteralPath $file -Raw
+          $marker = '#else /* !SDL_JOYSTICK_DINPUT */'
+          if (($source.Split($marker,[StringSplitOptions]::None)).Count -ne 2) { throw 'SDL2 extension insertion point not unique' }
+          $extension = Get-Content -LiteralPath 'gui/res/rig/ChiakiDirectSine.c' -Raw
+          $source.Replace($marker, $extension + "`n" + $marker) | Set-Content -LiteralPath $file -Encoding utf8
+          cmake -S rig-sdl-source -B rig-sdl-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl.exe -DCMAKE_CXX_COMPILER=cl.exe -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST=OFF -DSDL_TESTS=OFF -DSDL_DIRECTX=ON
+          if ($LASTEXITCODE -ne 0) { throw 'Patched SDL2 configure failed' }
+          cmake --build rig-sdl-build --target SDL2 --parallel 4
+          if ($LASTEXITCODE -ne 0) { throw 'Patched SDL2 build failed' }
+          $dll = @(Get-ChildItem rig-sdl-build -Recurse -File -Filter SDL2.dll)
+          if ($dll.Count -ne 1) { throw 'Patched SDL2.dll missing or ambiguous' }
+          $exports = (& dumpbin.exe /EXPORTS $dll[0].FullName | Out-String)
+          foreach ($symbol in @('ChiakiRigSineCreate','ChiakiRigSinePlay','ChiakiRigSineClose')) {
+            if ($exports -notmatch $symbol) { throw "Missing DirectInput extension export: $symbol" }
+          }
+          Copy-Item $dll[0].FullName 'rig-sdl-build/SDL2-rig.dll' -Force
       - name: Prepare Qt deployment package
         shell: pwsh
         run: |
@@ -339,7 +364,8 @@ jobs:
               Copy-Item -LiteralPath $dll.FullName -Destination $dest -Force
             }
           }
-          Copy-Item -LiteralPath (Join-Path $vcpkgBin 'SDL2.dll') -Destination (Join-Path $dest 'SDL2-rig.dll') -Force
+          Copy-Item -LiteralPath 'rig-sdl-build/SDL2-rig.dll' -Destination (Join-Path $dest 'SDL2-rig.dll') -Force
+          Copy-Item -LiteralPath 'rig-sdl-source/LICENSE.txt' -Destination (Join-Path $dest 'SDL2-rig-LICENSE.txt') -Force
           $vulkanLoader = Join-Path $env:VULKAN_SDK 'Bin\vulkan-1.dll'
           if (!(Test-Path (Join-Path $dest 'vulkan-1.dll')) -and (Test-Path $vulkanLoader)) {
             Copy-Item -LiteralPath $vulkanLoader -Destination $dest

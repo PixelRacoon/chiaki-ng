@@ -15,6 +15,7 @@
 class QWindow;
 struct NativeRigDevice;
 struct NativeRigContext;
+struct RigDirectFeedback;
 class RigMotion;
 
 class RigInput
@@ -26,6 +27,7 @@ public:
     RigInput &operator=(const RigInput &) = delete;
     static bool Enabled();
     static bool TrueforceBridgeEnabled();
+    static bool DirectFeedbackEnabled();
     static bool IsReservedDevice(int index);
     static void Configure(bool inStream=false,QWindow *parent=nullptr);
     static bool SelfTest();
@@ -79,7 +81,10 @@ private:
     QElapsedTimer scan;
     std::unique_ptr<RigMotion> motion;
     unsigned motionReadyMask=0,motionUsedMask=0;
-    bool inputEnabled=false,tfEnabled=false,tfSending=false;
+    bool inputEnabled=false,tfEnabled=false,tfSending=false,directEnabled=false;
+    std::unique_ptr<RigDirectFeedback> direct;
+    double directLimit=1;
+    int directBoost=4,directHz=50;
     QUdpSocket tfSocket;
     QElapsedTimer tfLast,tfAck,tfTest;
     int tfTestSamples=0;

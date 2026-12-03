@@ -46,6 +46,13 @@ struct ClassicSDL {
     QLibrary library;
     QString error;
     bool initialized=false;
+    // Custom exports from the bundled, pinned Classic SDL2 build. Never use stock SDL haptics.
+    using CreateSineFn=void *(*)(SDL_Joystick *,int,int *,int *);
+    using PlaySineFn=int (*)(void *,int,int,int);
+    using CloseSineFn=void (*)(void *);
+    CreateSineFn CreateSine=nullptr;
+    PlaySineFn PlaySine=nullptr;
+    CloseSineFn CloseSine=nullptr;
 #define RIG_SDL_FUNCTION(name) decltype(&SDL_##name) name = nullptr
     RIG_SDL_FUNCTION(SetMainReady);
     RIG_SDL_FUNCTION(SetHint);
@@ -86,6 +93,9 @@ struct ClassicSDL {
         RESOLVE(GetError); RESOLVE(GetVersion); RESOLVE(JoystickAttachVirtual);
         RESOLVE(JoystickDetachVirtual); RESOLVE(JoystickSetVirtualAxis);
 #undef RESOLVE
+        CreateSine=reinterpret_cast<CreateSineFn>(library.resolve("ChiakiRigSineCreate"));
+        PlaySine=reinterpret_cast<PlaySineFn>(library.resolve("ChiakiRigSinePlay"));
+        CloseSine=reinterpret_cast<CloseSineFn>(library.resolve("ChiakiRigSineClose"));
         SDL_version version{};
         GetVersion(&version);
         if(version.major!=2) {error="Expected native SDL2";return;}
@@ -137,6 +147,49 @@ struct NativeRigContext {
             if(!seen.contains(it.key())||!api->JoystickGetAttached(it.value()->handle))it=devices.erase(it);
             else ++it;
         }
+    }
+};
+
+struct RigDirectFeedback {
+    std::shared_ptr<NativeRigDevice> device;
+    void *effect=nullptr;
+    QElapsedTimer burst,test;
+    int duration=0,gain=-1,center=-1;
+    QString status="Direct vibration idle";
+    bool fault=false;
+    ~RigDirectFeedback(){Close();}
+    void Close(){
+        if(effect && device)device->api->CloseSine(effect);
+        effect=nullptr;device.reset();burst.invalidate();duration=0;
+    }
+    void Stop(){Close();test.invalidate();}
+    bool Fail(const QString &reason){
+        Stop();fault=true;status=reason+" | stopped; re-open F8 to retry";return false;
+    }
+    bool Play(const std::shared_ptr<NativeRigDevice> &selected,int axis,double fraction,int hz){
+        if(fault)return false;
+        if(!selected || !selected->api->JoystickGetAttached(selected->handle))return Fail("Direct FFB: steering device unavailable");
+        if(!selected->api->CreateSine || !selected->api->PlaySine || !selected->api->CloseSine)
+            return Fail("Direct FFB: patched SDL2-rig.dll required");
+        if(!effect || device!=selected){
+            Close();device=selected;
+            effect=device->api->CreateSine(device->handle,axis,&gain,&center);
+            if(!effect)return Fail("Direct FFB open: "+QString::fromUtf8(device->api->GetError()));
+        }
+        // Never restart a partial sine wave. Each finite burst contains complete cycles.
+        if(burst.isValid() && burst.elapsed()<duration+2)return true;
+        const int magnitude=std::clamp(int(std::lround(fraction*10000)),0,500);
+        const int periodUs=1000000/std::clamp(hz,5,80);
+        const int cycles=hz<20?1:3;
+        if(magnitude<=0)return true;
+        if(device->api->PlaySine(effect,magnitude,periodUs,cycles)<0)
+            return Fail("Direct FFB play: "+QString::fromUtf8(device->api->GetError()));
+        duration=(periodUs*cycles+999)/1000;burst.restart();
+        status=QString("Direct FFB %1% / %2 Hz | global gain %3 | center %4")
+            .arg(magnitude/100.0,0,'f',2).arg(hz)
+            .arg(gain<0?QString("unreadable"):QString::number(gain/100.0)+"%")
+            .arg(center<0?QString("unreadable"):center?"on":"off");
+        return true;
     }
 };
 
@@ -280,7 +333,15 @@ RigInput::RigInput(bool preview) : bindings(Load()), motion(std::make_unique<Rig
     if(preview || std::any_of(bindings.begin(),bindings.end(),[](const Binding &b){return b.device.startsWith("CLASSIC:");}))
         native=std::make_unique<NativeRigContext>();
     inputEnabled=Enabled();
-    tfEnabled=!preview && TrueforceBridgeEnabled();
+    directEnabled=!preview && DirectFeedbackEnabled();
+    tfEnabled=!preview && !directEnabled && TrueforceBridgeEnabled();
+    if(directEnabled){
+        direct=std::make_unique<RigDirectFeedback>();
+        QSettings s("Chiaki","ChiakiRig");
+        directLimit=std::clamp(s.value("RigDirectFeedbackV1/limit",1.0).toDouble(),0.0,5.0);
+        directBoost=std::clamp(s.value("RigDirectFeedbackV1/boost",4).toInt(),1,20);
+        directHz=std::clamp(s.value("RigDirectFeedbackV1/hz",50).toInt(),20,80);
+    }
     Refresh(true);Sample();
 }
 RigInput::~RigInput()
@@ -486,26 +547,35 @@ void RigInput::Merge(ChiakiControllerState &state) const
     if(inputEnabled)MergeAxes(state,steering,throttle,brake,buttons);
 }
 QString RigInput::InputStatus() const {return inputStatus;}
+// Independent FFB modes: the native sine extension never opens SDL Haptic or resets global force settings.
+bool RigInput::DirectFeedbackEnabled(){QSettings s("Chiaki","ChiakiRig");return s.value("RigDirectFeedbackV1/enabled",false).toBool();}
 // TRUEFORCE integration through a separate audio-source process and TF4ALL.
- // No wheel motor, SDK, HID or SDL haptic calls in Chiaki.
 bool RigInput::TrueforceBridgeEnabled(){
     QSettings s("Chiaki","ChiakiRig");
     return s.value("RigTrueforceBridgeV1/enabled",false).toBool();
 }
 QString RigInput::MotionDiagnostics() const {return motion?motion->Diagnostics():QString("Motion unavailable");}
 QString RigInput::FeedbackDiagnostics() const {
+    if(direct)return direct->status;
     if(!tfEnabled)return "TRUEFORCE bridge disabled";
     return QString("TRUEFORCE UDP: %1 live packets | %2 test packets | helper: %3 | audio queued total %4 KB%5")
         .arg(tfPackets).arg(tfTestPackets).arg(tfAck.isValid() && tfAck.elapsed()<1000?(tfAudioOpen?"receiving / audio open":"receiving / audio stopped"):"no recent reply").arg(tfAudioBytes/1024)
         .arg(tfTest.isValid()?" | TEST ACTIVE":"");
 }
 QString RigInput::ToggleFeedbackTest(){
+    if(direct){
+        if(direct->fault)return direct->status;
+        if(direct->test.isValid()){direct->Stop();direct->status="Direct FFB test stopped";return direct->status;}
+        if(directLimit<=0)return "Set a nonzero Direct FFB limit first";
+        direct->Stop();direct->test.start();direct->status="Direct FFB: 1 second, 5 Hz, max 0.5% test";return direct->status;
+    }
     if(!tfEnabled)return "Enable TRUEFORCE audio bridge first";
     if(tfTest.isValid()){StopFeedback();return "TRUEFORCE test stopped";}
     StopFeedback();tfTestSamples=0;tfTestPackets=0;tfTest.start();
     return "TRUEFORCE: 2-second synthetic 80 Hz test (not PS5 data)";
 }
 void RigInput::StopFeedback(){
+    if(direct){direct->Stop();if(!direct->fault)direct->status="Direct FFB paused";}
     if(tfSending)tfSocket.writeDatagram(QByteArray("CTF1",4),QHostAddress::LocalHost,30790);
     tfSending=false;tfLast.invalidate();tfTest.invalidate();
 }
@@ -513,6 +583,32 @@ QString RigInput::UpdateFeedback(RigHapticSignal &signal,bool active)
 {
     // Drain even when inactive so a later start never replays old samples.
     auto pcm=signal.TakePcm();
+    if(direct){
+        if(!active){StopFeedback();return direct->status;}
+        if(direct->fault)return direct->status;
+        auto *wheel=Find(bindings[0].device);
+        if(!wheel || !wheel->native || !AxisValid(bindings[0],0) || !(motionReadyMask&1)){
+            direct->Stop();direct->status="Direct FFB: assign calibrated steering [Classic SDL2], center wheel first";return direct->status;
+        }
+        // Stop on any large steering deflection during the deliberately low-frequency test.
+        if(direct->test.isValid()){
+            if(direct->test.elapsed()>=1000 || std::abs(motionSteer)>15){
+                direct->Stop();direct->status="Direct FFB test finished / stopped";return direct->status;
+            }
+            direct->Play(wheel->native,bindings[0].channel,(std::min)(0.005,directLimit/100.0),5);
+            return direct->status;
+        }
+        const auto raw=signal.Snapshot();
+        const double level=(std::max)(raw.pcmFresh?raw.pcmRms:0.0,raw.rumbleFresh?raw.rumbleLevel:0.0);
+        const double fraction=level>=0.001?std::clamp(level*directBoost,0.0,1.0)*directLimit/100.0:0;
+        if(fraction<0.0001){
+            // Allow an in-progress finite cycle burst to complete instead of repeatedly chopping half waves.
+            if(!direct->burst.isValid() || direct->burst.elapsed()>=direct->duration){
+                direct->Close();direct->status="Direct FFB waiting for PS5 haptics";
+            }
+        } else direct->Play(wheel->native,bindings[0].channel,fraction,directHz);
+        return direct->status;
+    }
     if(!tfEnabled || !active){
         StopFeedback();
         return tfEnabled?"TRUEFORCE bridge paused":"TRUEFORCE bridge disabled";
@@ -595,12 +691,29 @@ void RigInput::Configure(bool inStream,QWindow *parent)
     auto *enabled=new QCheckBox("Enable wheel and pedal input");
     enabled->setChecked(Enabled());
     outer->addWidget(enabled);
-    auto *ffbBox=new QGroupBox("PS5 haptics to TRUEFORCE (experimental TF4ALL bridge)");
+    auto *ffbBox=new QGroupBox("PS5 haptics to wheel (choose one output)");
     auto *ffbLayout=new QVBoxLayout(ffbBox);
+    auto *directEnable=new QCheckBox("DirectInput balanced sine vibration (experimental)");
+    directEnable->setChecked(DirectFeedbackEnabled());
+    ffbLayout->addWidget(directEnable);
+    QSettings directSettings("Chiaki","ChiakiRig");
+    auto *directRow=new QHBoxLayout;
+    auto *directCap=new QDoubleSpinBox;directCap->setRange(0,5);directCap->setDecimals(1);directCap->setSingleStep(0.5);directCap->setSuffix(" %");
+    directCap->setValue(directSettings.value("RigDirectFeedbackV1/limit",1.0).toDouble());
+    auto *directGain=new QSpinBox;directGain->setRange(1,20);directGain->setSuffix(" x");directGain->setValue(directSettings.value("RigDirectFeedbackV1/boost",4).toInt());
+    auto *directFreq=new QSpinBox;directFreq->setRange(20,80);directFreq->setSuffix(" Hz");directFreq->setValue(directSettings.value("RigDirectFeedbackV1/hz",50).toInt());
+    directRow->addWidget(new QLabel("Effect limit"));directRow->addWidget(directCap);
+    directRow->addWidget(new QLabel("Input gain"));directRow->addWidget(directGain);
+    directRow->addWidget(new QLabel("Vibration"));directRow->addWidget(directFreq);
+    ffbLayout->addLayout(directRow);
+    auto *directHint=new QLabel("Use the calibrated [Classic SDL2] steering device and the new bundled DLL. Ctrl+F10 in the focused stream: low-force 5 Hz test. No global gain, autocenter, reset or stop-all commands in this output. Driver behavior is not guaranteed. Stop immediately if the wheel pulls or changes resistance. Do not use competing FFB apps.");
+    directHint->setWordWrap(true);ffbLayout->addWidget(directHint);
     auto *tfEnable=new QCheckBox("Forward original PS5 haptics to TRUEFORCE audio helper");
-    tfEnable->setChecked(TrueforceBridgeEnabled());
+    tfEnable->setChecked(!directEnable->isChecked() && TrueforceBridgeEnabled());
     ffbLayout->addWidget(tfEnable);
-    auto *ffbStatus=new QLabel("Requires the separate Trueforce For All (TF4ALL) SimHub plugin and a virtual audio output. Select chiaki-rig-haptics.exe as its per-game audio capture process. Chiaki never writes steering forces; TF4ALL handles the wheel. Verify normal centering at low strength. Do not run competing TRUEFORCE senders.");
+    QObject::connect(directEnable,&QCheckBox::toggled,&dlg,[&](bool on){if(on)tfEnable->setChecked(false);});
+    QObject::connect(tfEnable,&QCheckBox::toggled,&dlg,[&](bool on){if(on)directEnable->setChecked(false);});
+    auto *ffbStatus=new QLabel("Requires the separate Trueforce For All (TF4ALL) SimHub plugin and a virtual audio output. Select chiaki-rig-haptics.exe as its per-game audio capture process. In this mode TF4ALL handles the wheel. Verify normal centering at low strength. Do not run competing TRUEFORCE senders.");
     ffbStatus->setWordWrap(true);
     ffbLayout->addWidget(ffbStatus);
     auto *tfHelper=new QPushButton("Open TRUEFORCE audio helper");
@@ -931,6 +1044,10 @@ void RigInput::Configure(bool inStream,QWindow *parent)
         Save(values,enabled->isChecked());
         QSettings ffbSettings("Chiaki","ChiakiRig");
         ffbSettings.setValue("RigFeedbackV1/enabled",false);
+        ffbSettings.setValue("RigDirectFeedbackV1/enabled",directEnable->isChecked());
+        ffbSettings.setValue("RigDirectFeedbackV1/limit",directCap->value());
+        ffbSettings.setValue("RigDirectFeedbackV1/boost",directGain->value());
+        ffbSettings.setValue("RigDirectFeedbackV1/hz",directFreq->value());
         ffbSettings.setValue("RigTrueforceBridgeV1/enabled",tfEnable->isChecked());
         ffbSettings.sync();
         QMetaObject::invokeMethod(ControllerManager::GetInstance(),"UpdateAvailableControllers",Qt::DirectConnection);

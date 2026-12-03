@@ -725,7 +725,7 @@ void StreamSession::ReloadRigInput()
     rig_input.reset();
     rig_feedback_status.clear();rig_motion_status.clear();
     rig_haptics.Clear();
-    if((!RigInput::Enabled() && !RigMotion::Enabled() && !RigInput::TrueforceBridgeEnabled()) || rig_settings_suspended)return;
+    if((!RigInput::Enabled() && !RigMotion::Enabled() && !RigInput::TrueforceBridgeEnabled() && !RigInput::DirectFeedbackEnabled()) || rig_settings_suspended)return;
     rig_input=std::make_unique<RigInput>();
     if(!rig_timer) {
         rig_timer=new QTimer(this);
@@ -1051,7 +1051,7 @@ void StreamSession::HandleKeyboardEvent(QKeyEvent *event)
             if(event->modifiers().testFlag(Qt::ControlModifier)){
                 if(rig_input && connected && !input_block && QGuiApplication::applicationState()==Qt::ApplicationActive)
                     emit RigStatusMessage(rig_input->ToggleFeedbackTest());
-                else emit RigStatusMessage("TRUEFORCE test requires a focused connected stream");
+                else emit RigStatusMessage("Wheel vibration test requires a focused connected stream");
             } else emit RigDiagnosticsToggled();
         }
         return;
