@@ -155,14 +155,14 @@ struct RigDirectFeedback {
     void *effect=nullptr;
     QElapsedTimer burst,test;
     int duration=0,gain=-1,center=-1;
-    QString status="Direct vibration idle";
-    bool fault=false;
+    QString status="Direct FFB disarmed - Shift+F10 to arm, Ctrl+F10 to test";
+    bool fault=false,liveArmed=false;
     ~RigDirectFeedback(){Close();}
     void Close(){
         if(effect && device)device->api->CloseSine(effect);
         effect=nullptr;device.reset();burst.invalidate();duration=0;
     }
-    void Stop(){Close();test.invalidate();}
+    void Stop(){Close();test.invalidate();liveArmed=false;}
     bool Fail(const QString &reason){
         Stop();fault=true;status=reason+" | stopped; re-open F8 to retry";return false;
     }
@@ -338,7 +338,8 @@ RigInput::RigInput(bool preview) : bindings(Load()), motion(std::make_unique<Rig
     if(directEnabled){
         direct=std::make_unique<RigDirectFeedback>();
         QSettings s("Chiaki","ChiakiRig");
-        directLimit=std::clamp(s.value("RigDirectFeedbackV1/limit",1.0).toDouble(),0.0,5.0);
+        const double savedLimit=s.value("RigDirectFeedbackV1/limit",1.0).toDouble();
+        directLimit=std::isfinite(savedLimit)?std::clamp(savedLimit,0.0,5.0):1.0;
         directBoost=std::clamp(s.value("RigDirectFeedbackV1/boost",4).toInt(),1,20);
         directHz=std::clamp(s.value("RigDirectFeedbackV1/hz",50).toInt(),20,80);
     }
@@ -562,6 +563,16 @@ QString RigInput::FeedbackDiagnostics() const {
         .arg(tfPackets).arg(tfTestPackets).arg(tfAck.isValid() && tfAck.elapsed()<1000?(tfAudioOpen?"receiving / audio open":"receiving / audio stopped"):"no recent reply").arg(tfAudioBytes/1024)
         .arg(tfTest.isValid()?" | TEST ACTIVE":"");
 }
+QString RigInput::ToggleDirectFeedback(){
+    if(!direct)return "Enable DirectInput balanced sine in F8 first";
+    if(direct->fault)return direct->status;
+    if(direct->liveArmed || direct->test.isValid()){direct->Stop();direct->status="Direct FFB disarmed";return direct->status;}
+    auto *wheel=Find(bindings[0].device);
+    if(!wheel || !wheel->native || !AxisValid(bindings[0],0) || !(motionReadyMask&1) || std::abs(motionSteer)>15)
+        return "Direct FFB: center the calibrated Classic SDL2 steering wheel first";
+    if(directLimit<=0)return "Set a nonzero Direct FFB limit first";
+    direct->liveArmed=true;direct->status="Direct FFB armed - waiting for PS5 haptics";return direct->status;
+}
 QString RigInput::ToggleFeedbackTest(){
     if(direct){
         if(direct->fault)return direct->status;
@@ -586,6 +597,7 @@ QString RigInput::UpdateFeedback(RigHapticSignal &signal,bool active)
     if(direct){
         if(!active){StopFeedback();return direct->status;}
         if(direct->fault)return direct->status;
+        if(!direct->liveArmed && !direct->test.isValid())return direct->status;
         auto *wheel=Find(bindings[0].device);
         if(!wheel || !wheel->native || !AxisValid(bindings[0],0) || !(motionReadyMask&1)){
             direct->Stop();direct->status="Direct FFB: assign calibrated steering [Classic SDL2], center wheel first";return direct->status;
@@ -593,7 +605,7 @@ QString RigInput::UpdateFeedback(RigHapticSignal &signal,bool active)
         // Stop on any large steering deflection during the deliberately low-frequency test.
         if(direct->test.isValid()){
             if(direct->test.elapsed()>=1000 || std::abs(motionSteer)>15){
-                direct->Stop();direct->status="Direct FFB test finished / stopped";return direct->status;
+                direct->Stop();direct->status="Direct FFB test finished / stopped - Shift+F10 to arm";return direct->status;
             }
             direct->Play(wheel->native,bindings[0].channel,(std::min)(0.005,directLimit/100.0),5);
             return direct->status;
@@ -604,7 +616,7 @@ QString RigInput::UpdateFeedback(RigHapticSignal &signal,bool active)
         if(fraction<0.0001){
             // Allow an in-progress finite cycle burst to complete instead of repeatedly chopping half waves.
             if(!direct->burst.isValid() || direct->burst.elapsed()>=direct->duration){
-                direct->Close();direct->status="Direct FFB waiting for PS5 haptics";
+                direct->status="Direct FFB armed - waiting for PS5 haptics";
             }
         } else direct->Play(wheel->native,bindings[0].channel,fraction,directHz);
         return direct->status;
@@ -706,7 +718,7 @@ void RigInput::Configure(bool inStream,QWindow *parent)
     directRow->addWidget(new QLabel("Input gain"));directRow->addWidget(directGain);
     directRow->addWidget(new QLabel("Vibration"));directRow->addWidget(directFreq);
     ffbLayout->addLayout(directRow);
-    auto *directHint=new QLabel("Use the calibrated [Classic SDL2] steering device and the new bundled DLL. Ctrl+F10 in the focused stream: low-force 5 Hz test. No global gain, autocenter, reset or stop-all commands in this output. Driver behavior is not guaranteed. Stop immediately if the wheel pulls or changes resistance. Do not use competing FFB apps.");
+    auto *directHint=new QLabel("Use the calibrated [Classic SDL2] steering device and the new bundled DLL. Ctrl+F10 in the focused stream: low-force 5 Hz test. Shift+F10 arms/disarms live FFB; test or focus loss disarms it. No global gain, autocenter, reset or stop-all commands in this output. Driver behavior is not guaranteed. Stop immediately if the wheel pulls or changes resistance. Do not use competing FFB apps.");
     directHint->setWordWrap(true);ffbLayout->addWidget(directHint);
     auto *tfEnable=new QCheckBox("Forward original PS5 haptics to TRUEFORCE audio helper");
     tfEnable->setChecked(!directEnable->isChecked() && TrueforceBridgeEnabled());

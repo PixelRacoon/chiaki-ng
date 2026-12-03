@@ -1052,6 +1052,10 @@ void StreamSession::HandleKeyboardEvent(QKeyEvent *event)
                 if(rig_input && connected && !input_block && QGuiApplication::applicationState()==Qt::ApplicationActive)
                     emit RigStatusMessage(rig_input->ToggleFeedbackTest());
                 else emit RigStatusMessage("Wheel vibration test requires a focused connected stream");
+            } else if(event->modifiers().testFlag(Qt::ShiftModifier)){
+                if(rig_input && connected && !input_block && QGuiApplication::applicationState()==Qt::ApplicationActive)
+                    emit RigStatusMessage(rig_input->ToggleDirectFeedback());
+                else emit RigStatusMessage("Direct FFB requires a focused connected stream");
             } else emit RigDiagnosticsToggled();
         }
         return;

@@ -328,7 +328,7 @@ jobs:
           $file = 'rig-sdl-source/src/joystick/windows/SDL_dinputjoystick.c'
           $source = Get-Content -LiteralPath $file -Raw
           $marker = '#else /* !SDL_JOYSTICK_DINPUT */'
-          if (($source.Split($marker,[StringSplitOptions]::None)).Count -ne 2) { throw 'SDL2 extension insertion point not unique' }
+          if ([regex]::Matches($source,[regex]::Escape($marker)).Count -ne 1) { throw 'SDL2 extension insertion point not unique' }
           $extension = Get-Content -LiteralPath 'gui/res/rig/ChiakiDirectSine.c' -Raw
           $source.Replace($marker, $extension + "`n" + $marker) | Set-Content -LiteralPath $file -Encoding utf8
           cmake -S rig-sdl-source -B rig-sdl-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl.exe -DCMAKE_CXX_COMPILER=cl.exe -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST=OFF -DSDL_TESTS=OFF -DSDL_DIRECTX=ON

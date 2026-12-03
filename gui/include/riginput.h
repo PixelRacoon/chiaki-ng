@@ -37,6 +37,7 @@ public:
     void StopFeedback();
     QString FeedbackDiagnostics() const;
     QString ToggleFeedbackTest();
+    QString ToggleDirectFeedback();
     QString MotionDiagnostics() const;
     QString ToggleMotion(bool startOnly=false);
     QString InputStatus() const;
