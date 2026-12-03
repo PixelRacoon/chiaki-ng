@@ -1,6 +1,7 @@
 /* Chiaki extension to SDL 2.30.0 (altered source, see SDL license).
  * Compiled inside SDL_dinputjoystick.c, reuses the already acquired device.
- * No global gain/autocenter writes, actuator reset, solo play, or new acquisition.
+ * Explicit acquisition of the existing exclusively configured joystick; no global
+ * gain/autocenter writes, actuator reset, or solo play.
  */
 typedef struct ChiakiRigSine {
     LPDIRECTINPUTDEVICE8 device;
@@ -17,6 +18,27 @@ static int ChiakiRigReadProp(LPDIRECTINPUTDEVICE8 device, REFGUID prop)
     data.diph.dwHow = DIPH_DEVICE;
     if (FAILED(IDirectInputDevice8_GetProperty(device, prop, &data.diph))) return -1;
     return (int)data.dwData;
+}
+
+/* SDL's joystick polling may ignore acquisition failure. Check it explicitly
+ * before creating a force effect. Rebind the existing SDL cooperative level at
+ * most once, only when CreateEffect reports NOTEXCLUSIVEACQUIRED.
+ * Never send RESET, STOPALL, SETACTUATORS or a global property write. */
+static HRESULT ChiakiRigAcquire(LPDIRECTINPUTDEVICE8 device, SDL_bool rebind)
+{
+    HRESULT hr;
+    if(rebind){
+        hr=IDirectInputDevice8_Unacquire(device);
+        if(FAILED(hr)){SetDIerror("FFB Unacquire",hr);return hr;}
+        hr=IDirectInputDevice8_SetCooperativeLevel(device,SDL_HelperWindow,DISCL_EXCLUSIVE|DISCL_BACKGROUND);
+        if(FAILED(hr)){SetDIerror("FFB SetCooperativeLevel(EXCLUSIVE|BACKGROUND)",hr);return hr;}
+    }
+    hr=IDirectInputDevice8_Acquire(device);
+    if(FAILED(hr)){
+        SDL_SetError("FFB Acquire(EXCLUSIVE) failed (0x%08lx)%s",(unsigned long)hr,
+            hr==DIERR_OTHERAPPHASPRIO?" - another application or input backend owns the device":"");
+    }
+    return hr;
 }
 
 __declspec(dllexport) void * SDLCALL ChiakiRigSineCreate(SDL_Joystick *joy, int axisIndex, int *gain, int *center)
@@ -53,15 +75,25 @@ __declspec(dllexport) void * SDLCALL ChiakiRigSineCreate(SDL_Joystick *joy, int 
     s->center=ChiakiRigReadProp(s->device,DIPROP_AUTOCENTER);
     if(gain)*gain=s->gain;
     if(center)*center=s->center;
+    hr=ChiakiRigAcquire(s->device,SDL_FALSE);
+    if(FAILED(hr)){
+        IDirectInputDevice8_Release(s->device);SDL_free(s);return NULL;
+    }
     SDL_zero(wave);wave.dwMagnitude=0;wave.lOffset=0;wave.dwPhase=0;wave.dwPeriod=20000;
     SDL_zero(e);e.dwSize=sizeof(e);e.dwFlags=DIEFF_CARTESIAN|DIEFF_OBJECTOFFSETS;
     e.dwDuration=60000;e.dwGain=DI_FFNOMINALMAX;e.dwTriggerButton=DIEB_NOTRIGGER;
     e.cAxes=1;e.rgdwAxes=&axis;e.rglDirection=&direction;
     e.cbTypeSpecificParams=sizeof(wave);e.lpvTypeSpecificParams=&wave;
     hr=IDirectInputDevice8_CreateEffect(s->device,&GUID_Sine,&e,&s->effect,NULL);
+    if(hr==DIERR_NOTEXCLUSIVEACQUIRED || hr==DIERR_NOTACQUIRED || hr==DIERR_INPUTLOST){
+        if(s->effect){IDirectInputEffect_Release(s->effect);s->effect=NULL;}
+        hr=ChiakiRigAcquire(s->device,SDL_TRUE);
+        if(FAILED(hr)){IDirectInputDevice8_Release(s->device);SDL_free(s);return NULL;}
+        hr=IDirectInputDevice8_CreateEffect(s->device,&GUID_Sine,&e,&s->effect,NULL);
+    }
     if(FAILED(hr) || !s->effect){
         if(s->effect)IDirectInputEffect_Release(s->effect);
-        IDirectInputDevice8_Release(s->device);SDL_free(s);SDL_SetError("CreateEffect failed (0x%08lx)",(unsigned long)hr);return NULL;
+        IDirectInputDevice8_Release(s->device);SDL_free(s);SDL_SetError("CreateEffect after explicit Acquire failed (0x%08lx)%s",(unsigned long)hr,hr==DIERR_NOTEXCLUSIVEACQUIRED?" - exclusive access not granted by driver":"");return NULL;
     }
     if((s->gain>=0 && ChiakiRigReadProp(s->device,DIPROP_FFGAIN)!=s->gain) ||
        (s->center>=0 && ChiakiRigReadProp(s->device,DIPROP_AUTOCENTER)!=s->center)){
@@ -86,7 +118,7 @@ __declspec(dllexport) int SDLCALL ChiakiRigSinePlay(void *handle, int magnitude,
     SDL_zero(e);e.dwSize=sizeof(e);e.dwDuration=(DWORD)(periodUs*cycles);
     e.cbTypeSpecificParams=sizeof(wave);e.lpvTypeSpecificParams=&wave;
     hr=IDirectInputEffect_SetParameters(s->effect,&e,DIEP_DURATION|DIEP_TYPESPECIFICPARAMS|DIEP_NORESTART);
-    if(FAILED(hr))return SDL_SetError("SetParameters failed (0x%08lx)",(unsigned long)hr);
+    if(FAILED(hr))return SDL_SetError("SetParameters failed (0x%08lx) - output stopped; re-arm only after checking access",(unsigned long)hr);
     hr=IDirectInputEffect_Start(s->effect,1,0); /* never DIES_SOLO */
     if(FAILED(hr))return SDL_SetError("Start failed (0x%08lx)",(unsigned long)hr);
     return 0;

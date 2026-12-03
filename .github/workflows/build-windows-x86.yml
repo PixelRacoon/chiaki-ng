@@ -327,6 +327,11 @@ jobs:
           if ($commit -ne '859844eae358447be8d66e6da59b6fb3df0ed778') { throw 'Unexpected SDL2 source revision' }
           $file = 'rig-sdl-source/src/joystick/windows/SDL_dinputjoystick.c'
           $source = Get-Content -LiteralPath $file -Raw
+          # Stock SDL joystick open resets every effect and writes AUTOCENTER_ON.
+          # The isolated Chiaki force path must preserve the user's driver settings.
+          $initPattern = '(?s)    /\* Force capable\? \*/.*?(?=    /\* What buttons and axes does it have\? \*/)'
+          if ([regex]::Matches($source,$initPattern).Count -ne 1) { throw 'SDL2 FFB initialization block not unique' }
+          $source = [regex]::Replace($source,$initPattern,"    /* Chiaki: preserve existing device gain, centering and effects. */`n`n")
           $marker = '#else /* !SDL_JOYSTICK_DINPUT */'
           if ([regex]::Matches($source,[regex]::Escape($marker)).Count -ne 1) { throw 'SDL2 extension insertion point not unique' }
           $extension = Get-Content -LiteralPath 'gui/res/rig/ChiakiDirectSine.c' -Raw

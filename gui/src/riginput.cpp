@@ -775,7 +775,7 @@ void RigInput::Configure(bool inStream,QWindow *parent)
     directRow->addWidget(new QLabel("Input gain"));directRow->addWidget(directGain);
     directRow->addWidget(new QLabel("Vibration"));directRow->addWidget(directFreq);
     ffbLayout->addLayout(directRow);
-    auto *directHint=new QLabel("Choose the independent [Classic SDL2] FFB device above (RS50 normally axis 0). Keep your existing steering/pedal input assignments. Use the complete bundled DLL. Ctrl+F10 in the focused stream: low-force 5 Hz test. Shift+F10 arms/disarms live FFB; test or focus loss disarms it. No global gain, autocenter, reset or stop-all commands in this output. Driver behavior is not guaranteed. Stop immediately if the wheel pulls or changes resistance. Do not use competing FFB apps.");
+    auto *directHint=new QLabel("Choose the independent [Classic SDL2] FFB device above (RS50 normally axis 0). Keep your existing steering/pedal input assignments. Use the complete bundled DLL. Ctrl+F10 in the focused stream: low-force 5 Hz test. Shift+F10 arms/disarms live FFB; test or focus loss disarms it. Explicit exclusive DirectInput acquisition; no global gain, autocenter, reset or stop-all commands in this output. Driver behavior is not guaranteed. Stop immediately if the wheel pulls or changes resistance. Do not use competing FFB apps.");
     directHint->setWordWrap(true);ffbLayout->addWidget(directHint);
     auto *wheelTest=new QPushButton("Test selected wheel (1 second, max 1%, 20 Hz)");ffbLayout->addWidget(wheelTest);
     auto *wheelTestStatus=new QLabel("Test independent of PS5 and stream hotkeys. Select the dedicated Classic SDL2 FFB device above.");
