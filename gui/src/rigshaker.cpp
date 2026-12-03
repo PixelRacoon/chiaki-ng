@@ -17,6 +17,8 @@
 #include <QSet>
 #include <QApplication>
 #include <cmath>
+#include <memory>
+#include <QVariant>
 
 namespace {
 constexpr int rate=48000,bytesPerMs=rate*4/1000;
@@ -85,8 +87,17 @@ bool RigShaker::Queue(const std::vector<int16_t> &samples){
     if(SDL_GetAudioDeviceStatus(audio)==SDL_AUDIO_STOPPED){
         Close();fault=true;status="Playback device stopped; reopen F8 to retry";return false;
     }
-    if(SDL_GetQueuedAudioSize(audio)+samples.size()*sizeof(int16_t)>bytesPerMs*70u){
-        SDL_ClearQueuedAudio(audio);++overruns;
+    auto queued=SDL_GetQueuedAudioSize(audio);
+    if(queued+samples.size()*sizeof(int16_t)>bytesPerMs*70u){
+        SDL_ClearQueuedAudio(audio);++overruns;queued=0;
+    }
+    // Prime the device with 12 ms of silence after an underrun; prevents short
+    // PCM bursts from being chopped by the audio callback without adding a backlog.
+    if(!queued){
+        const std::array<int16_t,rate*12/1000*2> silence{};
+        if(SDL_QueueAudio(audio,silence.data(),Uint32(silence.size()*sizeof(int16_t)))<0){
+            const QString error=QString::fromUtf8(SDL_GetError());Close();fault=true;status="Audio prime failed: "+error;return false;
+        }
     }
     for(auto v:samples)peak=(std::max)(peak,std::abs(double(v)/32767.0));
     if(SDL_QueueAudio(audio,samples.data(),Uint32(samples.size()*sizeof(int16_t)))<0){
@@ -124,7 +135,7 @@ void RigShaker::Update(const std::vector<uint8_t> &pcm,const RigHapticSignal::Ra
     if(Queue(samples))status=(pcmLevel>0.0001 || rumbleLevel>0.0001)?"Audio open / signal":"Audio open / silent";
 }
 QString RigShaker::Diagnostics() const{
-    return QString("Bass Shaker: %1 | %2\nShaker source: %3 | PCM batches %4 | audio frames %5 | peak %6% | queue %7 ms | overruns %8")
+    return QString("Bass Shaker: %1 | %2\nShaker source: %3 | peak %6% | queue %7 ms\nPCM batches %4 | audio frames %5 | overruns %8")
         .arg(status,config.device).arg(source).arg(pcmPackets).arg(frames).arg(peak*100,0,'f',1)
         .arg(audio?SDL_GetQueuedAudioSize(audio)/bytesPerMs:0).arg(overruns);
 }
