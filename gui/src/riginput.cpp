@@ -3,6 +3,7 @@
 #if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
 #include "controllermanager.h"
 #include "rigmotion.h"
+#include "rigshaker.h"
 #include <QLibrary>
 #include <QCoreApplication>
 #include <QDir>
@@ -248,7 +249,7 @@ bool RigInput::SelfTest()
     if(combined.left_x!=-5000 || combined.r2_state!=50 || combined.l2_state!=30 || combined.right_x!=3210 || !(combined.buttons&CHIAKI_CONTROLLER_BUTTON_CROSS) || !(combined.buttons&CHIAKI_CONTROLLER_BUTTON_R1))return false;
     MergeAxes(combined,0,0,0,0);
     if(combined.left_x!=-5000 || combined.r2_state!=50)return false;
-    return ok && RigHapticSignal::SelfTest() && RigMotion::SelfTest() && AxisValue(steering,0,-32768)==-1 && AxisValue(steering,0,32767)==1 &&
+    return ok && RigShaker::SelfTest() && RigHapticSignal::SelfTest() && RigMotion::SelfTest() && AxisValue(steering,0,-32768)==-1 && AxisValue(steering,0,32767)==1 &&
         AxisValue(pedal,1,32767)==0 && AxisValue(pedal,1,-32768)==1 && [] {
             Binding b; b.deadzone=0; b.gamma=0.5;
             if(std::abs(CurveValue(b,0,0.25)-0.5)>1e-9 || std::abs(CurveValue(b,0,-0.25)+0.5)>1e-9) return false;
@@ -353,6 +354,7 @@ RigInput::RigInput(bool preview) : bindings(Load()), motion(std::make_unique<Rig
     if(preview || std::any_of(bindings.begin(),bindings.end(),[](const Binding &b){return b.device.startsWith("CLASSIC:");}))
         native=std::make_unique<NativeRigContext>();
     inputEnabled=Enabled();
+    if(!preview && RigShaker::Enabled())shaker=std::make_unique<RigShaker>();
     directEnabled=!preview && DirectFeedbackEnabled();
     tfEnabled=!preview && !directEnabled && TrueforceBridgeEnabled();
     if(directEnabled){
@@ -368,6 +370,7 @@ RigInput::RigInput(bool preview) : bindings(Load()), motion(std::make_unique<Rig
 RigInput::~RigInput()
 {
     StopFeedback();
+    StopShaker();
     motion.reset();
     for(const auto &d : devices) if(d.handle) SDL_JoystickClose(d.handle);
     devices.clear();
@@ -576,6 +579,9 @@ bool RigInput::TrueforceBridgeEnabled(){
     return s.value("RigTrueforceBridgeV1/enabled",false).toBool();
 }
 QString RigInput::MotionDiagnostics() const {return motion?motion->Diagnostics():QString("Motion unavailable");}
+QString RigInput::ShakerDiagnostics() const {return shaker?shaker->Diagnostics():QString("Bass shaker disabled");}
+void RigInput::StopShaker(){shaker.reset();}
+bool RigInput::ShakerEnabled(){return RigShaker::Enabled();}
 QString RigInput::FeedbackDiagnostics() const {
     if(direct){
         auto *wheel=const_cast<RigInput *>(this)->Find(bindings[0].device);
@@ -619,6 +625,8 @@ QString RigInput::UpdateFeedback(RigHapticSignal &signal,bool active)
 {
     // Drain even when inactive so a later start never replays old samples.
     auto pcm=signal.TakePcm();
+    // Fan out the same PCM batch before any wheel-specific early return.
+    if(shaker)shaker->Update(pcm,signal.Snapshot(),active);
     if(direct){
         if(!active){StopFeedback();return direct->status;}
         if(direct->fault)return direct->status;
@@ -771,6 +779,9 @@ void RigInput::Configure(bool inStream,QWindow *parent)
     auto *motionButton=new QPushButton("Motion / SimHub - axes, road feel, haptic frequency trigger");
     outer->addWidget(motionButton);
     QObject::connect(motionButton,&QPushButton::clicked,&dlg,[&]{RigMotion::Configure(&dlg);});
+    auto *shakerButton=new QPushButton("Bass Shaker - PS5 haptics to dedicated audio device");
+    outer->addWidget(shakerButton);
+    QObject::connect(shakerButton,&QPushButton::clicked,&dlg,[&]{RigShaker::Configure(&dlg);});
     auto *instructions=new QLabel("Choose the device and axis, then use Driver range for steering (centered) or a released pedal. Alternatively click Learn and move the control once in either direction. Live raw values and observed min/max below distinguish a frozen input from a rejected assignment. Invert reverses steering. Open Curve to tune each axis and view the live PS5 output.");
     instructions->setWordWrap(true);
     outer->addWidget(instructions);

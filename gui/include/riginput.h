@@ -17,6 +17,7 @@ struct NativeRigDevice;
 struct NativeRigContext;
 struct RigDirectFeedback;
 class RigMotion;
+class RigShaker;
 
 class RigInput
 {
@@ -28,6 +29,7 @@ public:
     static bool Enabled();
     static bool TrueforceBridgeEnabled();
     static bool DirectFeedbackEnabled();
+    static bool ShakerEnabled();
     static bool IsReservedDevice(int index);
     static void Configure(bool inStream=false,QWindow *parent=nullptr);
     static bool SelfTest();
@@ -35,6 +37,8 @@ public:
     void Merge(ChiakiControllerState &state) const;
     QString UpdateFeedback(RigHapticSignal &signal, bool active);
     void StopFeedback();
+    void StopShaker();
+    QString ShakerDiagnostics() const;
     QString FeedbackDiagnostics() const;
     QString ToggleFeedbackTest();
     QString ToggleDirectFeedback();
@@ -81,6 +85,7 @@ private:
     std::unique_ptr<NativeRigContext> native;
     QElapsedTimer scan;
     std::unique_ptr<RigMotion> motion;
+    std::unique_ptr<RigShaker> shaker;
     unsigned motionReadyMask=0,motionUsedMask=0;
     bool inputEnabled=false,tfEnabled=false,tfSending=false,directEnabled=false;
     std::unique_ptr<RigDirectFeedback> direct;

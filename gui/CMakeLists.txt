@@ -26,6 +26,9 @@ set(SOURCE_FILES
 	src/discoverymanager.cpp
 	include/riginput.h
 	src/riginput.cpp
+	include/rigshaker.h
+	include/rigshakercore.h
+	src/rigshaker.cpp
 	include/rigmotion.h
 	include/rigmotioncore.h
 	src/rigmotion.cpp

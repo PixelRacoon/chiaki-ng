@@ -734,7 +734,7 @@ void StreamSession::ReloadRigInput()
     rig_input.reset();
     rig_feedback_status.clear();rig_motion_status.clear();
     // Keep received packet counters across settings changes; stale samples already expire.
-    if((!RigInput::Enabled() && !RigMotion::Enabled() && !RigInput::TrueforceBridgeEnabled() && !RigInput::DirectFeedbackEnabled()) || rig_settings_suspended)return;
+    if((!RigInput::Enabled() && !RigMotion::Enabled() && !RigInput::TrueforceBridgeEnabled() && !RigInput::DirectFeedbackEnabled() && !RigInput::ShakerEnabled()) || rig_settings_suspended)return;
     rig_input=std::make_unique<RigInput>();
     if(!rig_timer) {
         rig_timer=new QTimer(this);
@@ -927,7 +927,7 @@ void StreamSession::Start()
 void StreamSession::Stop()
 {
 #if defined(Q_OS_WIN) && defined(CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER)
-	if(rig_input){rig_input->StopMotion();rig_input->StopFeedback();}
+	if(rig_input){rig_input->StopMotion();rig_input->StopFeedback();rig_input->StopShaker();}
 #endif
 	mic_active.storeRelaxed(false);
 	chiaki_session_stop(&session);
@@ -1057,7 +1057,7 @@ QString StreamSession::RigHapticDiagnostics()
         .arg(raw.pcmPackets).arg(raw.pcmRms*100,0,'f',2).arg(raw.peakPcm*100,0,'f',1)
         .arg(band.fresh?QString::number(band.peakHz,'f',0):QString("-"))
         .arg(raw.rumbleEvents).arg(int(raw.left)).arg(int(raw.right)).arg(raw.rumbleFresh?"yes":"no")
-        .arg(rig_input?rig_input->FeedbackDiagnostics()+"\n"+rig_input->MotionDiagnostics():QString("Rig sender inactive"))
+        .arg(rig_input?rig_input->FeedbackDiagnostics()+"\n"+rig_input->MotionDiagnostics()+"\n"+rig_input->ShakerDiagnostics():QString("Rig sender inactive"))
         +QString("\nNonzero PCM %1/%2 | nonzero rumble %3/%4 | PCM bytes %5 | rumble peak %6%")
         .arg(raw.nonzeroPcm).arg(raw.pcmPackets).arg(raw.nonzeroRumble).arg(raw.rumbleEvents).arg(raw.pcmBytes).arg(raw.peakRumble*100,0,'f',1)
         +QString("\nConnected %1 | input block %2 | focus %3 | rig timer %4")
