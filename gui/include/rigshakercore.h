@@ -32,15 +32,14 @@ class RigShakerCore {
     RigShakerConfig c;
     std::array<Filter,2> hp{},lp{};
     std::array<double,2> previous{};
-    double phase=0,envelope=0;
+    double phase=0,envelope=0,limiter=0;
     static double Decode(const uint8_t *p){
         const unsigned u=unsigned(p[0])|(unsigned(p[1])<<8);
         return (u>=32768?int(u)-65536:int(u))/32768.0;
     }
-    void Sample(std::vector<int16_t> &out,double l,double r) {
+    void Emit(std::vector<int16_t> &out,std::array<double,2> x) {
         const double cap=std::clamp(c.limit,0.0,50.0)/100.0;
-        std::array<double,2> x{l,r};
-        for(int ch=0;ch<2;++ch)x[ch]=std::clamp(lp[ch].Step(hp[ch].Step(x[ch]))*c.gain,-1.0,1.0)*cap;
+        for(auto &v:x)v*=cap;
         if(c.routing==0){const double mono=(x[0]+x[1])/2;x={mono,mono};}
         else if(c.routing==2)x[1]=0;
         else if(c.routing==3)x[0]=0;
@@ -52,10 +51,19 @@ class RigShakerCore {
         }
         previous=x;
     }
+    void Sample(std::vector<int16_t> &out,double l,double r){
+        std::array<double,2> x{lp[0].Step(hp[0].Step(l))*c.gain,lp[1].Step(hp[1].Step(r))*c.gain};
+        // Linked peak limiter with immediate attack, slow release. Reduce gain
+        // rather than flattening every peak into a rectangular waveform.
+        const double peak=(std::max)(std::abs(x[0]),std::abs(x[1]));
+        limiter=(std::max)(peak,limiter*0.999);
+        const double divisor=(std::max)(1.0,limiter);
+        Emit(out,{x[0]/divisor,x[1]/divisor});
+    }
 public:
     explicit RigShakerCore(RigShakerConfig config={}):c(config){Reset();}
     void Reset(){
-        previous={};phase=envelope=0;
+        previous={};phase=envelope=limiter=0;
         for(int ch=0;ch<2;++ch){hp[ch].Set(c.low,true);lp[ch].Set(c.high,false);}
     }
     std::vector<int16_t> Waveform(const std::vector<uint8_t> &pcm){
@@ -68,14 +76,17 @@ public:
     std::vector<int16_t> Carrier(size_t frames,double intensity,double frequency){
         frames=(std::min)(frames,size_t(120));
         std::vector<int16_t> out;out.reserve(frames*32);
-        const double target=std::clamp(intensity,0.0,1.0);
-        const double step=2*Pi*std::clamp(frequency,20.0,100.0)/3000.0;
+        // Apply gain to the envelope BEFORE modulation, not to the sine.
+        // A strong effect cannot create clipping harmonics or move the carrier.
+        const double target=std::clamp(intensity*c.gain,0.0,1.0);
+        const double hz=std::clamp(frequency,c.low,c.high);
+        const double step=2*Pi*hz/3000.0;
         for(size_t i=0;i<frames;++i){
             // Short attack and longer decay keep transitions click-free.
             envelope+=(target-envelope)*(target>envelope?0.035:0.007);
             const double y=std::sin(phase)*envelope;
             phase=std::fmod(phase+step,2*Pi);
-            Sample(out,y,y);
+            Emit(out,{y,y});
         }
         return out;
     }
@@ -98,6 +109,14 @@ public:
         auto wave=dsp.Waveform(pcm);bool left=false;
         for(size_t i=0;i<wave.size();i+=2){left|=wave[i]!=0;if(wave[i+1]!=0)return false;}
         if(!left)return false;
+        // At maximum gain and full input, a steady carrier remains a sine,
+        // with no flat-top clipping or third harmonic above the chosen band.
+        cfg.low=27;cfg.high=35;cfg.carrier=34;cfg.gain=30;cfg.limit=50;
+        RigShakerCore clean(cfg);
+        for(int j=0;j<20;++j)clean.Carrier(120,1,34);
+        double fundamental=0,third=0,cos1=0,cos3=0;int n=0;
+        for(int j=0;j<25;++j){auto a=clean.Carrier(120,1,34);for(size_t i=0;i<a.size();i+=32){double y=a[i]/32767.0;double angle=2*Pi*34*n++/3000.0;fundamental+=y*std::sin(angle);cos1+=y*std::cos(angle);third+=y*std::sin(3*angle);cos3+=y*std::cos(3*angle);}}
+        if(std::hypot(fundamental,cos1)<100 || std::hypot(third,cos3)>std::hypot(fundamental,cos1)*0.01)return false;
         cfg.routing=0;RigShakerCore mono(cfg);auto both=mono.Waveform(pcm);
         for(size_t i=0;i<both.size();i+=2)if(both[i]!=both[i+1])return false;
         return true;

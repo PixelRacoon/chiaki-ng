@@ -95,6 +95,7 @@ private:
     double directLimit=1;
     int directBoost=4,directHz=50,directAxis=0;
     QString directDevice;
+    bool directArmWithMotion=false;
     QUdpSocket tfSocket;
     QElapsedTimer tfLast,tfAck,tfTest;
     int tfTestSamples=0;

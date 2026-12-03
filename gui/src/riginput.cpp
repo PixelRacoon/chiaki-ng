@@ -165,6 +165,7 @@ struct RigDirectFeedback {
     int duration=0,gain=-1,center=-1;
     QString status="Direct FFB disarmed - Shift+F10 to arm, Ctrl+F10 to test";
     bool fault=false,liveArmed=false;
+    double liveLevel=0,livePeak=0,requestedPercent=0;
     quint64 bursts=0;
     QString driverState="No effect started";
     bool driverReportedPlaying=false;
@@ -365,6 +366,7 @@ RigInput::RigInput(bool preview) : bindings(Load()), motion(std::make_unique<Rig
         directBoost=std::clamp(s.value("RigDirectFeedbackV1/boost",4).toInt(),1,20);
         directHz=std::clamp(s.value("RigDirectFeedbackV1/hz",50).toInt(),20,80);
         directDevice=s.value("RigDirectFeedbackV1/device").toString();
+        directArmWithMotion=s.value("RigDirectFeedbackV1/armWithMotion",false).toBool();
         directAxis=std::clamp(s.value("RigDirectFeedbackV1/axis",0).toInt(),0,15);
     }
     Refresh(true);Sample();
@@ -598,7 +600,7 @@ QString RigInput::FeedbackDiagnostics() const {
         auto *wheel=const_cast<RigInput *>(this)->FindFeedbackWheel();
         const bool exports=wheel && wheel->native && wheel->native->api->CreateSine && wheel->native->api->PlaySine && wheel->native->api->CloseSine;
         direct->ReadStatus();
-        return direct->status+QString("\nFFB output: %1 | DLL extension: %2 | armed %3 | bursts %4\n%5").arg(wheel?wheel->name:QString("not configured / unavailable")).arg(exports?"yes":"no").arg(direct->liveArmed?"yes":"no").arg(direct->bursts).arg(direct->driverState);
+        return direct->status+QString("\nFFB output: %1 | DLL extension: %2 | armed %3 | bursts %4\n%5\nFFB input %6% | peak %7% | requested %8%") .arg(wheel?wheel->name:QString("not configured / unavailable")).arg(exports?"yes":"no").arg(direct->liveArmed?"yes":"no").arg(direct->bursts).arg(direct->driverState).arg(direct->liveLevel*100,0,'f',2).arg(direct->livePeak*100,0,'f',2).arg(direct->requestedPercent,0,'f',2);
     }
     if(!tfEnabled)return "TRUEFORCE bridge disabled";
     return QString("TRUEFORCE UDP: %1 live packets | %2 test packets | helper: %3 | audio queued total %4 KB%5")
@@ -613,7 +615,7 @@ QString RigInput::ToggleDirectFeedback(){
     if(!wheel || !AxisValid(bindings[0],0) || !(motionReadyMask&1) || std::abs(motionSteer)>15 || !FeedbackCentered(wheel,FeedbackAxis(),bindings[0].wheelRange))
         return direct->status="Direct FFB: select independent Classic SDL2 output in F8 and center both steering readings";
     if(directLimit<=0)return "Set a nonzero Direct FFB limit first";
-    direct->liveArmed=true;direct->status="Direct FFB armed - waiting for PS5 haptics";return direct->status;
+    direct->liveArmed=true;direct->livePeak=0;direct->status="Direct FFB armed - waiting for PS5 haptics";return direct->status;
 }
 QString RigInput::ToggleFeedbackTest(){
     if(direct){
@@ -628,7 +630,7 @@ QString RigInput::ToggleFeedbackTest(){
     return "TRUEFORCE: 2-second synthetic 80 Hz test (not PS5 data)";
 }
 void RigInput::StopFeedback(){
-    if(direct){direct->Stop();if(!direct->fault)direct->status="Direct FFB paused";}
+    if(direct){const bool wasActive=direct->liveArmed || direct->test.isValid();direct->Stop();direct->liveLevel=direct->requestedPercent=0;if(!direct->fault && wasActive)direct->status="Direct FFB disarmed on pause/focus loss - Shift+F10 to arm";}
     if(tfSending)tfSocket.writeDatagram(QByteArray("CTF1",4),QHostAddress::LocalHost,30790);
     tfSending=false;tfLast.invalidate();tfTest.invalidate();
 }
@@ -641,7 +643,10 @@ QString RigInput::UpdateFeedback(RigHapticSignal &signal,bool active)
     if(direct){
         if(!active){StopFeedback();return direct->status;}
         if(direct->fault)return direct->status;
-        if(!direct->liveArmed && !direct->test.isValid())return direct->status;
+        const auto raw=signal.Snapshot();
+        const double level=(std::max)(raw.pcmFresh?raw.pcmRms:0.0,raw.rumbleFresh?raw.rumbleLevel:0.0);
+        direct->liveLevel=level;direct->livePeak=(std::max)(direct->livePeak,level);
+        if(!direct->liveArmed && !direct->test.isValid()){direct->requestedPercent=0;return direct->status;}
         auto *wheel=FindFeedbackWheel();
         if(!wheel || !AxisValid(bindings[0],0) || !(motionReadyMask&1)){
             direct->Stop();direct->status="Direct FFB: selected output or calibrated steering unavailable";return direct->status;
@@ -654,9 +659,8 @@ QString RigInput::UpdateFeedback(RigHapticSignal &signal,bool active)
             direct->Play(wheel->native,FeedbackAxis(),(std::min)(0.005,directLimit/100.0),5);
             return direct->status;
         }
-        const auto raw=signal.Snapshot();
-        const double level=(std::max)(raw.pcmFresh?raw.pcmRms:0.0,raw.rumbleFresh?raw.rumbleLevel:0.0);
         const double fraction=level>=0.001?std::clamp(level*directBoost,0.0,1.0)*directLimit/100.0:0;
+        direct->requestedPercent=fraction*100;
         if(fraction<0.0001){
             // Allow an in-progress finite cycle burst to complete instead of repeatedly chopping half waves.
             if(!direct->burst.isValid() || direct->burst.elapsed()>=direct->duration){
@@ -708,10 +712,12 @@ QString RigInput::UpdateFeedback(RigHapticSignal &signal,bool active)
 QString RigInput::ToggleMotion(bool startOnly){
     if(!motion)return "Motion unavailable";
     if(startOnly && motion->IsArmed())return motion->Status();
-    if(motion->IsArmed()){StopMotion();return motion->Status();}
+    if(motion->IsArmed()){StopMotion();if(directArmWithMotion && direct)direct->Stop();return motion->Status();}
     motion->Toggle();
     motionUsedMask=motion->IsArmed()?motionReadyMask:0;
-    return motion->Status()+(motion->IsArmed()?" | "+inputStatus:QString());
+    QString msg=motion->Status()+(motion->IsArmed()?" | "+inputStatus:QString());
+    if(motion->IsArmed() && directArmWithMotion && direct && !direct->liveArmed)msg+=" | "+ToggleDirectFeedback();
+    return msg;
 }
 void RigInput::StopMotion(){if(motion)motion->Stop();motionUsedMask=0;}
 QString RigInput::UpdateMotion(bool active,RigHapticSignal &signal){
@@ -753,6 +759,7 @@ void RigInput::Configure(bool inStream,QWindow *parent)
     directEnable->setChecked(DirectFeedbackEnabled());
     ffbLayout->addWidget(directEnable);
     QSettings directSettings("Chiaki","ChiakiRig");
+    auto *armTogether=new QCheckBox("Arm live wheel vibration together with Motion (F9)");armTogether->setChecked(directSettings.value("RigDirectFeedbackV1/armWithMotion",false).toBool());ffbLayout->addWidget(armTogether);
     auto *ffbDevice=new QComboBox;
     auto *ffbAxis=new QSpinBox;ffbAxis->setRange(0,15);ffbAxis->setValue(directSettings.value("RigDirectFeedbackV1/axis",0).toInt());
     auto *ffbTarget=new QHBoxLayout;ffbTarget->addWidget(new QLabel("Independent FFB device"));ffbTarget->addWidget(ffbDevice,1);ffbTarget->addWidget(new QLabel("Force axis"));ffbTarget->addWidget(ffbAxis);ffbLayout->addLayout(ffbTarget);
@@ -1180,6 +1187,7 @@ void RigInput::Configure(bool inStream,QWindow *parent)
         ffbSettings.setValue("RigDirectFeedbackV1/boost",directGain->value());
         ffbSettings.setValue("RigDirectFeedbackV1/hz",directFreq->value());
         ffbSettings.setValue("RigDirectFeedbackV1/device",ffbDevice->currentData().toString());
+        ffbSettings.setValue("RigDirectFeedbackV1/armWithMotion",armTogether->isChecked());
         ffbSettings.setValue("RigDirectFeedbackV1/axis",ffbAxis->value());
         ffbSettings.setValue("RigTrueforceBridgeV1/enabled",tfEnable->isChecked());
         ffbSettings.sync();

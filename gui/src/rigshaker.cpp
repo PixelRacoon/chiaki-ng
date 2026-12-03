@@ -122,15 +122,17 @@ void RigShaker::Update(const std::vector<uint8_t> &pcm,const RigHapticSignal::Ra
     const bool classic=rumbleLevel>0.0001 && pcmLevel<=0.0001;
     const QString nextSource=config.dsp.mode==0 && !classic?"Original PCM":classic?"Classic rumble carrier":"PCM envelope carrier";
     if(source!=nextSource){
-        // Never mix the pending waveform and synthesized fallback.
-        SDL_ClearQueuedAudio(audio);core.Reset();source=nextSource;
+        // In carrier mode PCM and classic rumble drive the same oscillator;
+        // switching input must not reset its phase or flush the audio queue.
+        if(config.dsp.mode==0){SDL_ClearQueuedAudio(audio);core.Reset();}
+        source=nextSource;
     }
     std::vector<int16_t> samples;
     if(config.dsp.mode==0 && !classic){
         if(!pcm.empty())samples=core.Waveform(pcm);
         else if(!raw.pcmFresh){SDL_ClearQueuedAudio(audio);core.Reset();}
     }else{
-        samples=core.Carrier(due,classic?rumbleLevel:pcmLevel,config.dsp.carrier);
+        samples=core.Carrier(due,(std::max)(rumbleLevel,pcmLevel),config.dsp.carrier);
     }
     if(Queue(samples))status=(pcmLevel>0.0001 || rumbleLevel>0.0001)?"Audio open / signal":"Audio open / silent";
 }
@@ -143,11 +145,11 @@ void RigShaker::Configure(QWidget *parent){
     Config saved=Load();
     QDialog dlg(parent);dlg.setWindowTitle("PS5 Haptics - Bass Shaker");dlg.resize(720,460);
     auto *layout=new QVBoxLayout(&dlg);auto *form=new QFormLayout;layout->addLayout(form);
-    auto *hint=new QLabel("Direct soundcard output of PS5 controller haptics only (not the game soundtrack). Use a dedicated playback endpoint connected to a bass-shaker amplifier. No SimHub, TRUEFORCE or Motion required. Start with low amplifier volume. Do not select your speakers or a device already used by ShakeIt.");hint->setWordWrap(true);layout->addWidget(hint);
+    auto *hint=new QLabel("Sweet spot mode uses a clean sine at your selected frequency (clamped to the high/low-pass range), with gain applied to its amplitude before synthesis. Original mode retains frequencies with a linked limiter. Direct soundcard output of PS5 controller haptics only (not the game soundtrack). Use a dedicated playback endpoint connected to a bass-shaker amplifier. No SimHub, TRUEFORCE or Motion required. Start with low amplifier volume. Do not select your speakers or a device already used by ShakeIt.");hint->setWordWrap(true);layout->addWidget(hint);
     auto *enabled=new QCheckBox("Enable Bass Shaker automatically in focused stream");enabled->setChecked(saved.enabled);form->addRow(enabled);
     auto *device=new QComboBox;auto *refresh=new QPushButton("Refresh playback devices");
     form->addRow("Dedicated playback device",device);form->addRow(refresh);
-    auto *mode=new QComboBox;mode->addItems({"Original PS5 waveform (band-pass)","Bass carrier from vibration intensity"});mode->setCurrentIndex(saved.dsp.mode);form->addRow("Signal mode",mode);
+    auto *mode=new QComboBox;mode->addItems({"Original PS5 waveform (band-pass + limiter)","Sweet spot / clean fixed bass carrier"});mode->setCurrentIndex(saved.dsp.mode);form->addRow("Signal mode",mode);
     auto *routing=new QComboBox;routing->addItems({"Mono on both channels","Stereo left / right","Left output only","Right output only"});routing->setCurrentIndex(saved.dsp.routing);form->addRow("Output channels",routing);
     auto *classic=new QCheckBox("Use classic PS5 rumble if no nonzero PCM");classic->setChecked(saved.classic);form->addRow(classic);
     auto spin=[&](const QString &label,double lo,double hi,double value,const QString &suffix){
@@ -155,7 +157,9 @@ void RigShaker::Configure(QWidget *parent){
     };
     auto *low=spin("High-pass (remove DC / very low bass)",10,60,saved.dsp.low," Hz");
     auto *high=spin("Low-pass",30,200,saved.dsp.high," Hz");
-    auto *carrier=spin("Bass carrier / classic rumble frequency",20,100,saved.dsp.carrier," Hz");
+    auto *carrier=spin("Sweet spot / classic rumble frequency",20,100,saved.dsp.carrier," Hz");
+    auto *sweet=new QPushButton("Sweet spot preset: 27-35 Hz / 34 Hz");form->addRow(sweet);
+    QObject::connect(sweet,&QPushButton::clicked,&dlg,[&]{mode->setCurrentIndex(1);low->setValue(27);high->setValue(35);carrier->setValue(34);});
     auto *gain=spin("Input signal gain",1,30,saved.dsp.gain," x");
     auto *limit=spin("Digital output ceiling (not amplifier power)",0,50,saved.dsp.limit," %");
     auto *test=new QPushButton("Test selected audio output (1 second, max 5%)");layout->addWidget(test);
@@ -175,7 +179,7 @@ void RigShaker::Configure(QWidget *parent){
         Config c;c.enabled=enabled->isChecked();c.device=device->currentData().toString();c.classic=classic->isChecked();
         c.dsp.mode=mode->currentIndex();c.dsp.routing=routing->currentIndex();
         c.dsp.low=low->value();c.dsp.high=(std::max)(high->value(),c.dsp.low+5);
-        c.dsp.carrier=carrier->value();c.dsp.gain=gain->value();c.dsp.limit=limit->value();return c;
+        c.dsp.carrier=std::clamp(carrier->value(),c.dsp.low,c.dsp.high);c.dsp.gain=gain->value();c.dsp.limit=limit->value();return c;
     };
     std::unique_ptr<RigShaker> probe;QElapsedTimer testTime;
     QTimer timer;timer.setInterval(8);timer.setTimerType(Qt::PreciseTimer);
