@@ -7,6 +7,9 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
+#include <QStandardPaths>
+#include <QDesktopServices>
+#include <QUrl>
 #include <QProcess>
 #include <QHostAddress>
 #include <QMessageBox>
@@ -740,6 +743,9 @@ void RigInput::Configure(bool inStream,QWindow *parent)
         if(!QFileInfo::exists(program) || !QProcess::startDetached(program,{},root))
             QMessageBox::warning(&dlg,"TRUEFORCE bridge","Helper executable is missing or could not start. Use the complete Windows package.");
     });
+    auto *diagFolder=new QPushButton("Open haptic diagnostic folder (RigHaptics_Live.txt)");
+    ffbLayout->addWidget(diagFolder);
+    QObject::connect(diagFolder,&QPushButton::clicked,&dlg,[]{const QString folder=QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);QDir().mkpath(folder);QDesktopServices::openUrl(QUrl::fromLocalFile(folder));});
     outer->addWidget(ffbBox);
     auto *motionButton=new QPushButton("Motion / SimHub - axes, road feel, haptic frequency trigger");
     outer->addWidget(motionButton);

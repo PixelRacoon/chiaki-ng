@@ -24,15 +24,17 @@ public:
         const auto now=Clock::now();
         std::lock_guard<std::mutex> lock(mutex);
         if(now-last>std::chrono::milliseconds(80)) count=cursor=pendingBytes=0;
-        last=now; ++frames;
+        last=now; ++frames;pcmBytes+=bytes;
         // Latch the energy of short packets before the next packet can overwrite it.
-        double packetRms=0;
+        double packetAmplitude=0;
         for(int ch=0;ch<2;++ch){
-            double sum=0,sq=0;const size_t n=bytes/4;
-            for(size_t i=ch*2;i<bytes;i+=4){unsigned u=unsigned(data[i])|(unsigned(data[i+1])<<8);double v=(u>=32768?int(u)-65536:int(u))/32768.0;sum+=v;sq+=v*v;}
-            packetRms=(std::max)(packetRms,std::sqrt((std::max)(0.0,sq/n-(sum/n)*(sum/n))));
+            double sq=0;const size_t n=bytes/4;
+            for(size_t i=ch*2;i<bytes;i+=4){unsigned u=unsigned(data[i])|(unsigned(data[i+1])<<8);double v=(u>=32768?int(u)-65536:int(u))/32768.0;sq+=v*v;}
+            // Mean-square amplitude also retains low-frequency partial waves.
+            packetAmplitude=(std::max)(packetAmplitude,std::sqrt(sq/n));
         }
-        if(now-pcmHoldAt>std::chrono::milliseconds(100) || packetRms>=pcmHold){pcmHold=packetRms;pcmHoldAt=now;}
+        if(packetAmplitude>0.0001)++nonzeroPcm;
+        if(now-pcmHoldAt>std::chrono::milliseconds(100) || packetAmplitude>=pcmHold){pcmHold=packetAmplitude;pcmHoldAt=now;}
         // Independent, bounded FIFO for an optional waveform consumer.
         // Never block the audio producer on the receiver or replay stale data.
         const size_t copyBytes=(std::min)(bytes,pending.size());
@@ -60,7 +62,7 @@ public:
         return out;
     }
     struct RawStatus {
-        uint64_t pcmPackets=0,rumbleEvents=0;
+        uint64_t pcmPackets=0,rumbleEvents=0,pcmBytes=0,nonzeroPcm=0,nonzeroRumble=0;
         bool pcmFresh=false,rumbleFresh=false;
         double pcmRms=0,rumbleLevel=0,peakPcm=0,peakRumble=0;
         uint8_t left=0,right=0;
@@ -69,12 +71,13 @@ public:
         std::lock_guard<std::mutex> lock(mutex);
         rumbleLeft=l;rumbleRight=r;rumbleLast=Clock::now();++rumbleEvents;
         const double amplitude=(std::max)(l,r)/255.0;
+        if(l || r)++nonzeroRumble;
         if(rumbleLast-rumbleHoldAt>std::chrono::milliseconds(120) || amplitude>=rumbleHold){rumbleHold=amplitude;rumbleHoldAt=rumbleLast;}
         peakRumble=(std::max)(peakRumble,(std::max)(l,r)/255.0);
     }
     RawStatus Snapshot() {
         std::lock_guard<std::mutex> lock(mutex);
-        RawStatus out;out.pcmPackets=frames;out.rumbleEvents=rumbleEvents;
+        RawStatus out;out.pcmPackets=frames;out.rumbleEvents=rumbleEvents;out.pcmBytes=pcmBytes;out.nonzeroPcm=nonzeroPcm;out.nonzeroRumble=nonzeroRumble;
         const auto now=Clock::now();
         out.pcmFresh=count && now-last<=std::chrono::milliseconds(100);
         out.rumbleFresh=rumbleEvents && now-rumbleLast<=std::chrono::milliseconds(500);
@@ -178,7 +181,7 @@ public:
     void Clear() {
         std::lock_guard<std::mutex> lock(mutex);
         cursor=count=pendingBytes=0;last=rumbleLast=Clock::time_point{};
-        rumbleLeft=rumbleRight=0;peakPcm=peakRumble=pcmHold=rumbleHold=0;frames=rumbleEvents=0;pcmHoldAt=rumbleHoldAt=Clock::time_point{};
+        rumbleLeft=rumbleRight=0;peakPcm=peakRumble=pcmHold=rumbleHold=0;frames=rumbleEvents=pcmBytes=nonzeroPcm=nonzeroRumble=0;pcmHoldAt=rumbleHoldAt=Clock::time_point{};
     }
     static double Strength(const Reading &r,int limit,int boost) {
         if(!r.fresh)return 0;
@@ -221,7 +224,7 @@ private:
     std::array<uint8_t,480> pending{};
     size_t pendingBytes=0;
     size_t cursor=0,count=0;
-    uint64_t frames=0,rumbleEvents=0;
+    uint64_t frames=0,rumbleEvents=0,pcmBytes=0,nonzeroPcm=0,nonzeroRumble=0;
     uint8_t rumbleLeft=0,rumbleRight=0;
     double peakPcm=0,peakRumble=0,pcmHold=0,rumbleHold=0;
     Clock::time_point last{},rumbleLast{},pcmHoldAt{},rumbleHoldAt{};

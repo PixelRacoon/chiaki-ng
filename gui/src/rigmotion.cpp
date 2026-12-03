@@ -73,7 +73,7 @@ RigMotionConfig loadConfig(){
     c.randomRoad=s.value(key("road"),false).toBool();
     c.rumbleTrigger=s.value(key("rumble"),false).toBool();
     c.pedalWashout=s.value(key("pedalWashout"),true).toBool();
-    c.allFrequencies=s.value(key("allFrequencies"),false).toBool();
+    c.allFrequencies=s.value(key("allFrequencies"),true).toBool();
     c.classicRumble=s.value(key("classicRumble"),true).toBool();
     c.continuousRumble=s.value(key("continuousRumble"),true).toBool();
     if(c.highHz<c.lowHz)c.highHz=c.lowHz;
@@ -372,7 +372,9 @@ void RigMotion::Configure(QWidget *parent){
     auto *continuous=new QCheckBox("Continuous haptic heave (otherwise isolated impacts)");continuous->setChecked(c.continuousRumble);form->addRow(continuous);
     auto *all=new QCheckBox("All haptic frequencies (diagnostic / amplitude mode)");all->setChecked(c.allFrequencies);form->addRow(all);
     auto *fallback=new QCheckBox("Also use classic PS5 rumble events (amplitude only)");fallback->setChecked(c.classicRumble);form->addRow(fallback);
-    auto *hint=new QLabel("F10 in the stream shows live PCM, classic rumble, selected heave source, actual sent heave and peaks. Direct heave bypasses PS5 and filters; rumble test exercises the current rumble settings with synthetic events. Tests are limited to 0.3 m/s2 or your lower configured limit.");hint->setWordWrap(true);form->addRow(hint);
+    auto *hint=new QLabel("F10 / Rig Live shows received and sent data. Start with all frequencies enabled to rule out filtering. Direct heave bypasses PS5 and filters; rumble test exercises the current rumble settings with synthetic events. Tests are limited to 0.3 m/s2 or your lower configured limit.");hint->setWordWrap(true);form->addRow(hint);
+    auto *quickRumble=new QPushButton("Enable unfiltered PS5 rumble (keep safety limits)");form->addRow(quickRumble);
+    QObject::connect(quickRumble,&QPushButton::clicked,&dlg,[&]{rumble->setChecked(true);all->setChecked(true);fallback->setChecked(true);continuous->setChecked(true);road->setChecked(false);});
     auto startHeaveTest=[&](int mode){
         if(probeTimer.isActive()){stopProbe();probeStatus->setText("Test stopped.");return;}
         if(mode==2 && (!rumble->isChecked() || !fallback->isChecked())){

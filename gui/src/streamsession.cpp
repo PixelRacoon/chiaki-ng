@@ -1058,6 +1058,8 @@ QString StreamSession::RigHapticDiagnostics()
         .arg(band.fresh?QString::number(band.peakHz,'f',0):QString("-"))
         .arg(raw.rumbleEvents).arg(int(raw.left)).arg(int(raw.right)).arg(raw.rumbleFresh?"yes":"no")
         .arg(rig_input?rig_input->FeedbackDiagnostics()+"\n"+rig_input->MotionDiagnostics():QString("Rig sender inactive"))
+        +QString("\nNonzero PCM %1/%2 | nonzero rumble %3/%4 | PCM bytes %5 | rumble peak %6%")
+        .arg(raw.nonzeroPcm).arg(raw.pcmPackets).arg(raw.nonzeroRumble).arg(raw.rumbleEvents).arg(raw.pcmBytes).arg(raw.peakRumble*100,0,'f',1)
         +QString("\nConnected %1 | input block %2 | focus %3 | rig timer %4")
         .arg(connected?"yes":"no").arg(input_block).arg(QGuiApplication::applicationState()==Qt::ApplicationActive?"yes":"no").arg(rig_timer && rig_timer->isActive()?"on":"off");
 #else
